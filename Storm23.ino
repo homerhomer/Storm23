@@ -167,6 +167,7 @@ byte SelfTestStateToCalloutMap[] = {
 #define SOUND_EFFECT_SAUCER_HOLD                        40
 #define SOUND_EFFECT_BONUS_X_LIT                        41
 #define SOUND_EFFECT_BONUS_X_INCREASED                  42
+#define SOUND_EFFECT_PLAYFIELD_X_INCREASED              43
 
 #define SOUND_EFFECT_COIN_DROP_1                        100
 #define SOUND_EFFECT_COIN_DROP_2                        101
@@ -1612,16 +1613,17 @@ boolean AwardExtraBall() {
 void IncreasePlayfieldMultiplier(unsigned long duration) {
 
   if (HoldoverAwards[CurrentPlayer]&HOLDOVER_TIMER_MULTIPLIER) duration *= 2;
-  
+
   if (PlayfieldMultiplierExpiration) PlayfieldMultiplierExpiration += duration;
   else PlayfieldMultiplierExpiration = CurrentTime + duration;
   PlayfieldMultiplier += 1;
   if (PlayfieldMultiplier > 4) {
     PlayfieldMultiplier = 4;
   } else {
-//    QueueNotification(SOUND_EFFECT_VP_RETURN_TO_1X + (PlayfieldMultiplier - 1), 1);
+    PlaySoundEffect(SOUND_EFFECT_PLAYFIELD_X_INCREASED); // <-- Add this line
   }
 }
+
 
 
 void StartJailBreakMultiball(byte switchIndex) {
@@ -2615,6 +2617,7 @@ void AddToBonus(byte bonus) {
 }
 
 
+
 void IncreaseBonusX() {
   if (BonusX[CurrentPlayer] < 5) {
     BonusX[CurrentPlayer] += 1;
@@ -2744,6 +2747,7 @@ int InitNewBall(bool curStateChanged) {
     RPU_TurnOffAllLamps();
     BallFirstSwitchHitTime = 0;
 
+
     RPU_SetDisableFlippers(false);
     RPU_EnableSolenoidStack();
     STORM23_SetDisplayCredits(Credits, !FreePlayMode);
@@ -2790,10 +2794,16 @@ int InitNewBall(bool curStateChanged) {
     LoopSpinnerAlternation = 0;
     LoopSpinnerLastAlternationTime = 0;
     SpinnerLitEndTime = 0;
+
+
     BonusChangedTime = 0;
     if (!(HoldoverAwards[CurrentPlayer]&HOLDOVER_BONUS)) Bonus[CurrentPlayer] = 1;
     if (!(HoldoverAwards[CurrentPlayer]&HOLDOVER_BONUS_X)) BonusX[CurrentPlayer] = 1;
+    ReturnLaneStatus[CurrentPlayer] = 0;           // Clears the 4 return/inlane rollovers
+    BonusXIncreaseAvailable[CurrentPlayer] = 0;    // Clears any uncollected Bonus X on the loop
     ShowBonusInDisplay();
+
+
     Saucer1ScheduledEject = 0;
     Saucer2ScheduledEject = 0;
 
@@ -4708,8 +4718,9 @@ int RunGamePlayMode(int curState, boolean curStateChanged) {
 
   if (scoreAtTop != CurrentScores[CurrentPlayer]) {
     LastTimeScoreChanged = CurrentTime;
+
     if (!TournamentScoring) {
-      if (ExtraBallValue != 0 && !ExtraBallCollected && !ExtraBallLit[CurrentPlayer] &&
+      if (returnState == MACHINE_STATE_NORMAL_GAMEPLAY && ExtraBallValue != 0 && !ExtraBallCollected && !ExtraBallLit[CurrentPlayer] &&
         scoreAtTop < ExtraBallValue && CurrentScores[CurrentPlayer] >= ExtraBallValue) {
         ExtraBallLit[CurrentPlayer] = true;
       ExtraBallBank[CurrentPlayer] = 0;
