@@ -152,4 +152,3 @@ Timers add together if multiple modes are started at once
 	Spinner Multiball during saucer hold = 10000  
   
   
-  
