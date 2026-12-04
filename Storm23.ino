@@ -2572,6 +2572,20 @@ byte CountBits(unsigned short intToBeCounted) {
   return numBits;
 }
 
+void ResetMultiballFlags() {
+  LoopMultiballRunning = false;
+  LoopMultiballJackpotReady = false;
+  LoopMultiballDoubleJackpotReady = false;
+  SpinnerMultiballRunning = false;
+  SpinnerMultiballJackpotReady = false;
+  SpinnerMultiballDoubleJackpotReady = false;
+  StormMultiballRunning = false;
+  StormMultiballMegaJackpotReady = false;
+  JailBreakMultiballRunning = false;
+  JailBreakJackpotReady = false;
+}
+
+
 
 void SetGameMode(byte newGameMode) {
   GameMode = newGameMode;
@@ -2847,16 +2861,9 @@ int InitNewBall(bool curStateChanged) {
     RPU_PushToTimedSolenoidStack(SOL_BALL_SERVE, BALL_SERVE_SOLENOID_TIME, CurrentTime + 600);
     NumberOfBallsInPlay = 1;
 
-    LoopMultiballRunning = false;
-    LoopMultiballJackpotReady = false;
-    LoopMultiballDoubleJackpotReady = false;
-    SpinnerMultiballRunning = false;
-    SpinnerMultiballJackpotReady = false;
-    SpinnerMultiballDoubleJackpotReady = false;
-    StormMultiballRunning = false;
-    StormMultiballMegaJackpotReady = false;
-    JailBreakMultiballRunning = false;
-    JailBreakJackpotReady = false;
+
+    ResetMultiballFlags();
+
 
     FrenzyDropLastHit = 0;
     LastTurnaroundHit = 0;
@@ -3142,10 +3149,11 @@ int ManageGameMode() {
         DropTargetResetTime[1] = 0;
         DropTargetResetTime[2] = 0;
       }
-      LoopMultiballRunning = false;
-      SpinnerMultiballRunning = false;
-      StormMultiballRunning = false;
-      JailBreakMultiballRunning = false;
+
+      ResetMultiballFlags();
+
+
+
       if (DEBUG_MESSAGES) Serial.write("Dropped multiballs because BIP=1\n");
       if (SpinnerFrenzyEndTime) {
         PlayBackgroundSong(SOUND_EFFECT_BACKGROUND_SPINNER_FRENZY);
@@ -3784,7 +3792,7 @@ void HandleSaucerDownSwitch(byte switchIndex) {
       }
 
     } else if (StormMultiballRunning && NumberOfBallsInPlay>1) {
-      StormMultiballMegaJackpotReady = true;
+      FeaturesCompleted[CurrentPlayer] |= FEATURE_JACKPOT_AWARDED;
 
       // Storm multiball handler
       // Figure out if there are one or two balls in saucers
@@ -3793,30 +3801,27 @@ void HandleSaucerDownSwitch(byte switchIndex) {
       if (switchIndex==1 && UpperLockSwitchState[0]) numBallsInSaucers += 1;
 
       if (numBallsInSaucers==2) {
+        StormMultiballMegaJackpotReady = true;
+
         if (NumberOfBallsInPlay==2) {
-          // Add a ball
+          // Add a ball & award Double Jackpot
           SetGameMode(GAME_MODE_STORM_ADD_A_BALL);
           StartScoreAnimation( PlayfieldMultiplier * 2 * STORM_MULTIBALL_JACKPOT_VALUE );
           QueueNotification(SOUND_EFFECT_VP_DOUBLE_JACKPOT, 10);
         } else {
-          // Score a double Jackpot
-          if (switchIndex==0) {
-            Saucer1ScheduledEject = CurrentTime + 10000;
-            Saucer2ScheduledEject = CurrentTime + 10000;
-          } else if (switchIndex==1) {
-            Saucer1ScheduledEject = CurrentTime + 10000;
-            Saucer2ScheduledEject = CurrentTime + 10000;
-          }
+          // Score a Super Jackpot and open the 10-second Mega Jackpot window
+          Saucer1ScheduledEject = CurrentTime + 10000;
+          Saucer2ScheduledEject = CurrentTime + 10000;
           StartScoreAnimation( PlayfieldMultiplier * 5 * STORM_MULTIBALL_JACKPOT_VALUE );
           QueueNotification(SOUND_EFFECT_VP_SUPER_JACKPOT, 10);
         }
       } else {
-        // This is a regular jackpot
+        // Single saucer hit: award regular Jackpot and hold ball
         if (switchIndex==0) Saucer1ScheduledEject = CurrentTime + 15000;
         else if (switchIndex==1) Saucer2ScheduledEject = CurrentTime + 15000;
         PlaySoundEffect(SOUND_EFFECT_SAUCER_HOLD);
-        StartScoreAnimation( PlayfieldMultiplier * 2 * STORM_MULTIBALL_JACKPOT_VALUE );
-        QueueNotification(SOUND_EFFECT_VP_DOUBLE_JACKPOT, 10);
+        StartScoreAnimation( PlayfieldMultiplier * STORM_MULTIBALL_JACKPOT_VALUE );
+        QueueNotification(SOUND_EFFECT_VP_JACKPOT, 10);
       }
     } else if (LoopMultiballRunning && switchIndex==0 && LoopMultiballDoubleJackpotReady) {
       // During loop multiball, the top saucer can award a jackpot
