@@ -1,6 +1,7 @@
 name: Compile Arduino Sketch
 
 on:
+  workflow_dispatch:
   push:
     paths:
       - 'Storm23/**'
