@@ -500,7 +500,7 @@ DropTargetBank DropTargets3(3, 1, DROP_TARGET_TYPE_STRN_1, 8);
 #define LOOP_AND_SPINNER_JACKPOT_VALUE        10000
 #define STORM_MULTIBALL_JACKPOT_VALUE         20000
 #define LOOP_MULTIBALL_JACKPOT_VALUE          10000
-#define SPINNER_MULTIBALL_JACKPOT_VALUE       37500
+#define SPINNER_MULTIBALL_JACKPOT_VALUE       25000
 
 
 /******************************************************
