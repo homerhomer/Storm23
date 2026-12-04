@@ -882,10 +882,15 @@ void ShowLoopAndSpinnerLamps() {
     } else if (LoopMultiballRunning) {
       RPU_SetLampState(LAMP_LEFT_ADV_MULTIPLIER, 1, 0, LoopMultiballJackpotReady?0:250);
       RPU_SetLampState(LAMP_RIGHT_ADV_MULTIPLIER, 1, 0, LoopMultiballJackpotReady?0:250);
+    } else if (StormMultiballRunning && StormMultiballMegaJackpotReady && Saucer1ScheduledEject && Saucer2ScheduledEject) {
+      // Rapidly flash both loop lamps while the 10-second Mega Jackpot window is open
+      RPU_SetLampState(LAMP_LEFT_ADV_MULTIPLIER, 1, 0, 100);
+      RPU_SetLampState(LAMP_RIGHT_ADV_MULTIPLIER, 1, 0, 100);
     } else {
       RPU_SetLampState(LAMP_LEFT_ADV_MULTIPLIER, 0);
       RPU_SetLampState(LAMP_RIGHT_ADV_MULTIPLIER, 0);
     }
+
     
     RPU_SetLampState(LAMP_ADV_BONUS_MULTIPLIER, BonusXIncreaseAvailable[CurrentPlayer]?1:0, 0, (BonusXIncreaseAvailable[CurrentPlayer]>1)?225:0);
   }
@@ -3349,6 +3354,7 @@ int ManageGameMode() {
           SetGameMode(GAME_MODE_UNSTRUCTURED_PLAY);
         }
         break;
+
       case GAME_MODE_STORM_ADD_A_BALL:
         if (GameModeStartTime == 0) {
           GameModeStartTime = CurrentTime;
@@ -3361,14 +3367,19 @@ int ManageGameMode() {
             Serial.write("Storm add a ball sequence\n");
           }
           PlayBackgroundSong(SOUND_EFFECT_BACKGROUND_MULTIBALL);
+
+          // FIX: actually serve the third ball from the trough
+          AddABall(false, MultiballBallSave != 0);
         }
         specialAnimationRunning = true;
         ShowLampAnimation(0, 20, (CurrentTime-GameModeStartTime), 20, false, false);
+
+
         if (GameModeStage==0 && CurrentTime>(GameModeStartTime+3000)) {
           GameModeStage = 1;
           BallFirstSwitchHitTime = 0;
           NumberOfBallsLocked = 0;
-          NumberOfBallsInPlay = TotalBallsLoaded - CountBallsInTrough();
+          NumberOfBallsInPlay = TotalBallsLoaded;
           if (DEBUG_MESSAGES) {
             char buf[128];
             sprintf(buf, "addaball ML=%d, BL=%d, BIP=%d, T=%d, PL=%d\n", MachineLocks, NumberOfBallsLocked, NumberOfBallsInPlay, CountBallsInTrough(), PlayerLockStatus[CurrentPlayer]);
@@ -3790,11 +3801,11 @@ void HandleSaucerDownSwitch(byte switchIndex) {
         } else {
           // Score a double Jackpot
           if (switchIndex==0) {
-            Saucer1ScheduledEject = CurrentTime + 15000;
-            Saucer2ScheduledEject = CurrentTime + 3000;
+            Saucer1ScheduledEject = CurrentTime + 10000;
+            Saucer2ScheduledEject = CurrentTime + 10000;
           } else if (switchIndex==1) {
-            Saucer2ScheduledEject = CurrentTime + 15000;
-            Saucer1ScheduledEject = CurrentTime + 3000;
+            Saucer1ScheduledEject = CurrentTime + 10000;
+            Saucer2ScheduledEject = CurrentTime + 10000;
           }
           StartScoreAnimation( PlayfieldMultiplier * 5 * STORM_MULTIBALL_JACKPOT_VALUE );
           QueueNotification(SOUND_EFFECT_VP_SUPER_JACKPOT, 10);
@@ -3820,7 +3831,7 @@ void HandleSaucerDownSwitch(byte switchIndex) {
       StartScoreAnimation( PlayfieldMultiplier * 2 * SPINNER_MULTIBALL_JACKPOT_VALUE );
       QueueNotification(SOUND_EFFECT_VP_DOUBLE_JACKPOT, 10);
     } else {
-      CurrentScores[CurrentPlayer] += PlayfieldMultiplier * 3000;
+      CurrentScores[CurrentPlayer] += PlayfieldMultiplier * 1000;
       PlaySoundEffect(SOUND_EFFECT_SAUCER_REJECTED);
       // Have to request eject before spotting standup target
       // or else the eject will fail based on locks
@@ -3829,8 +3840,7 @@ void HandleSaucerDownSwitch(byte switchIndex) {
       }
       EjectUnlockedBall(switchIndex);
       if (NumberOfBallsInPlay<2) SpotStandupTarget(switchIndex);
-      if (switchIndex == 0) LastSaucer1Hit = CurrentTime;
-      else LastSaucer2Hit = CurrentTime;
+      LastSaucer1Hit = CurrentTime;
     }
   } else {
     if (DEBUG_MESSAGES) {
@@ -3838,7 +3848,6 @@ void HandleSaucerDownSwitch(byte switchIndex) {
     }
   }
 }
-
 
 
 
@@ -4495,10 +4504,13 @@ void HandleGamePlaySwitches(byte switchHit) {
         if (StormMultiballRunning && StormMultiballMegaJackpotReady) {
           if (Saucer1ScheduledEject && Saucer2ScheduledEject) {
             StormMultiballMegaJackpotReady = false;
+            Saucer1ScheduledEject = CurrentTime; // <-- Kicks Saucer 1 immediately
+            Saucer2ScheduledEject = CurrentTime; // <-- Kicks Saucer 2 immediately
             QueueNotification(SOUND_EFFECT_VP_MEGA_JACKPOT, 10);
             StartScoreAnimation(PlayfieldMultiplier * 15 * STORM_MULTIBALL_JACKPOT_VALUE);
           }
         }
+
         if (BonusXIncreaseAvailable[CurrentPlayer]) {
           BonusXIncreaseAvailable[CurrentPlayer] -= 1;
           IncreaseBonusX();
