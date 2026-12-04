@@ -167,6 +167,7 @@ byte SelfTestStateToCalloutMap[] = {
 #define SOUND_EFFECT_SAUCER_HOLD                        40
 #define SOUND_EFFECT_BONUS_X_LIT                        41
 #define SOUND_EFFECT_BONUS_X_INCREASED                  42
+#define SOUND_EFFECT_PLAYFIELD_X_INCREASED              43
 
 #define SOUND_EFFECT_COIN_DROP_1                        100
 #define SOUND_EFFECT_COIN_DROP_2                        101
@@ -881,10 +882,15 @@ void ShowLoopAndSpinnerLamps() {
     } else if (LoopMultiballRunning) {
       RPU_SetLampState(LAMP_LEFT_ADV_MULTIPLIER, 1, 0, LoopMultiballJackpotReady?0:250);
       RPU_SetLampState(LAMP_RIGHT_ADV_MULTIPLIER, 1, 0, LoopMultiballJackpotReady?0:250);
+    } else if (StormMultiballRunning && StormMultiballMegaJackpotReady && Saucer1ScheduledEject && Saucer2ScheduledEject) {
+      // Rapidly flash both loop lamps while the 10-second Mega Jackpot window is open
+      RPU_SetLampState(LAMP_LEFT_ADV_MULTIPLIER, 1, 0, 100);
+      RPU_SetLampState(LAMP_RIGHT_ADV_MULTIPLIER, 1, 0, 100);
     } else {
       RPU_SetLampState(LAMP_LEFT_ADV_MULTIPLIER, 0);
       RPU_SetLampState(LAMP_RIGHT_ADV_MULTIPLIER, 0);
     }
+
     
     RPU_SetLampState(LAMP_ADV_BONUS_MULTIPLIER, BonusXIncreaseAvailable[CurrentPlayer]?1:0, 0, (BonusXIncreaseAvailable[CurrentPlayer]>1)?225:0);
   }
@@ -1612,22 +1618,29 @@ boolean AwardExtraBall() {
 void IncreasePlayfieldMultiplier(unsigned long duration) {
 
   if (HoldoverAwards[CurrentPlayer]&HOLDOVER_TIMER_MULTIPLIER) duration *= 2;
-  
+
   if (PlayfieldMultiplierExpiration) PlayfieldMultiplierExpiration += duration;
   else PlayfieldMultiplierExpiration = CurrentTime + duration;
   PlayfieldMultiplier += 1;
-  if (PlayfieldMultiplier > 7) {
-    PlayfieldMultiplier = 7;
+  if (PlayfieldMultiplier > 4) {
+    PlayfieldMultiplier = 4;
   } else {
-//    QueueNotification(SOUND_EFFECT_VP_RETURN_TO_1X + (PlayfieldMultiplier - 1), 1);
+    PlaySoundEffect(SOUND_EFFECT_PLAYFIELD_X_INCREASED); // <-- Add this line
   }
 }
 
 
-void StartJailBreakMultiball() {
+
+void StartJailBreakMultiball(byte switchIndex) {
   IncreasePlayfieldMultiplier(60000);
   JailBreakMultiballRunning = true;
+
+  // Clear the broken lock from the machine and player state
+  MachineLocks &= ~(LOCK_1_ENGAGED << switchIndex);
+  PlayerLockStatus[CurrentPlayer] &= ~(LOCK_1_ENGAGED << switchIndex);
+  if (NumberOfBallsLocked > 0) NumberOfBallsLocked -= 1;
   NumberOfBallsInPlay += 1;
+
   PlayBackgroundSong(SOUND_EFFECT_BACKGROUND_MULTIBALL);
   QueueNotification(SOUND_EFFECT_VP_JAILBREAK_MULTIBALL, 10);
   unsigned int startingHits = StandupHits[CurrentPlayer];
@@ -2609,15 +2622,11 @@ void AddToBonus(byte bonus) {
 }
 
 
+
 void IncreaseBonusX() {
-  if (BonusX[CurrentPlayer] < 10) {
+  if (BonusX[CurrentPlayer] < 5) {
     BonusX[CurrentPlayer] += 1;
     BonusXAnimationStart = CurrentTime;
-
-    if (BonusX[CurrentPlayer] == 9) {
-      BonusX[CurrentPlayer] = 10;
-    }
-
     PlaySoundEffect(SOUND_EFFECT_BONUS_X_INCREASED);
   }
 }
@@ -2743,6 +2752,7 @@ int InitNewBall(bool curStateChanged) {
     RPU_TurnOffAllLamps();
     BallFirstSwitchHitTime = 0;
 
+
     RPU_SetDisableFlippers(false);
     RPU_EnableSolenoidStack();
     STORM23_SetDisplayCredits(Credits, !FreePlayMode);
@@ -2789,10 +2799,16 @@ int InitNewBall(bool curStateChanged) {
     LoopSpinnerAlternation = 0;
     LoopSpinnerLastAlternationTime = 0;
     SpinnerLitEndTime = 0;
+
+
     BonusChangedTime = 0;
     if (!(HoldoverAwards[CurrentPlayer]&HOLDOVER_BONUS)) Bonus[CurrentPlayer] = 1;
     if (!(HoldoverAwards[CurrentPlayer]&HOLDOVER_BONUS_X)) BonusX[CurrentPlayer] = 1;
+    ReturnLaneStatus[CurrentPlayer] = 0;           // Clears the 4 return/inlane rollovers
+    BonusXIncreaseAvailable[CurrentPlayer] = 0;    // Clears any uncollected Bonus X on the loop
     ShowBonusInDisplay();
+
+
     Saucer1ScheduledEject = 0;
     Saucer2ScheduledEject = 0;
 
@@ -3200,12 +3216,12 @@ int ManageGameMode() {
         if (BallsPerGame==3) {
           PlayBackgroundSong(SOUND_EFFECT_BACKGROUND_SONG_1 + (CurrentBallInPlay-1));
         } else {
-          byte trackNum = CurrentBallInPlay - 0;
+          byte trackNum = CurrentBallInPlay - 1;
           if (CurrentBallInPlay>1 && CurrentBallInPlay<5) trackNum = 1;
           if (CurrentBallInPlay==5) trackNum = 2;
           PlayBackgroundSong(SOUND_EFFECT_BACKGROUND_SONG_1 + trackNum);
         }
-      }      
+      }
       break;
 
     case GAME_MODE_UNSTRUCTURED_PLAY:
@@ -3218,7 +3234,7 @@ int ManageGameMode() {
         if (DEBUG_MESSAGES) {
           Serial.write("Entering unstructured play\n");
         }
-      }      
+      }
 
       if (TimersPaused && IdleModeEnabled) {
         TicksCountedTowardsStatus += (CurrentTime - LastTimeThroughLoop);
@@ -3227,7 +3243,7 @@ int ManageGameMode() {
         TicksCountedTowardsStatus = 0;
         IdleMode = IDLE_MODE_NONE;
       }
-     
+
       // Playfield X value is only reset during unstructured play
       if (LoopMultiballCountChangedTime) {
         DisplaysNeedRefreshing = true;
@@ -3265,136 +3281,128 @@ int ManageGameMode() {
       }
 
       break;
-    case GAME_MODE_LOCK_SEQUENCE_1:
-      if (GameModeStartTime == 0) {
-        GameModeStartTime = CurrentTime;
-        GameModeEndTime = CurrentTime + 4000;
-        GameModeStage = 0;
-        if (DEBUG_MESSAGES) {
-          Serial.write("Ball 1 lock sequence\n");
+      case GAME_MODE_LOCK_SEQUENCE_1:
+        if (GameModeStartTime == 0) {
+          GameModeStartTime = CurrentTime;
+          GameModeEndTime = CurrentTime + 4000;
+          GameModeStage = 0;
+          if (DEBUG_MESSAGES) {
+            Serial.write("Ball 1 lock sequence\n");
+          }
         }
-      }
 
-      if (GameModeStage==0 && CurrentTime>(GameModeStartTime+2000)) {
-        GameModeStage = 1;
-        BallFirstSwitchHitTime = 0;
-        NumberOfBallsLocked = CountBits(MachineLocks & LOCKS_ENGAGED_MASK);
-        if (DEBUG_MESSAGES) {
-          Serial.write("Set switch hit time to 0\n");
+        if (GameModeStage==0 && CurrentTime>(GameModeStartTime+2000)) {
+          GameModeStage = 1;
+          BallFirstSwitchHitTime = 0;
+          NumberOfBallsLocked = CountBits(MachineLocks & LOCKS_ENGAGED_MASK);
+          if (DEBUG_MESSAGES) {
+            Serial.write("Set switch hit time to 0\n");
+          }
         }
-      }
 
-      if (GameModeStage==1 && CurrentTime>(GameModeStartTime+6000)) {
-        GameModeStage = 2;
-        QueueNotification(SOUND_EFFECT_VP_CAPTURE_THE_VALKYRIE, 10);
-      }      
+        if (GameModeStage==1 && CurrentTime>(GameModeStartTime+6000)) {
+          GameModeStage = 2;
+          QueueNotification(SOUND_EFFECT_VP_CAPTURE_THE_VALKYRIE, 10);
+        }
 
-      if ( (((CurrentTime-GameModeStartTime)/2000)%2)==0 ) {
+        if ( (((CurrentTime-GameModeStartTime)/2000)%2)==0 ) {
+          specialAnimationRunning = true;
+          ShowLampAnimation(4, 41, (CurrentTime-GameModeStartTime), 21, false, false);
+        }
+
+        if (GameModeStage && BallFirstSwitchHitTime) {
+          if (DEBUG_MESSAGES) {
+            char buf[128];
+            sprintf(buf, "Number of balls in play (1) = %d\n", NumberOfBallsInPlay);
+            Serial.write(buf);
+          }
+          SetGameMode(GAME_MODE_UNSTRUCTURED_PLAY);
+        }
+        break;
+      case GAME_MODE_LOCK_SEQUENCE_2:
+        if (GameModeStartTime == 0) {
+          GameModeStartTime = CurrentTime;
+          GameModeEndTime = CurrentTime + 4000;
+          GameModeStage = 0;
+          if (DEBUG_MESSAGES) {
+            Serial.write("Ball 2 lock sequence\n");
+          }
+          PlayBackgroundSong(SOUND_EFFECT_BACKGROUND_STORM_READY);
+        }
+        if ( (((CurrentTime-GameModeStartTime)/3000)%2)==0 ) {
+          specialAnimationRunning = true;
+          ShowLampAnimation(3, 41, (CurrentTime-GameModeStartTime), 22, false, false);
+        }
+        if (GameModeStage==0 && CurrentTime>(GameModeStartTime+3000)) {
+          GameModeStage = 1;
+          BallFirstSwitchHitTime = 0;
+          NumberOfBallsLocked = CountBits(MachineLocks & LOCKS_ENGAGED_MASK);
+          if (DEBUG_MESSAGES) {
+            char buf[128];
+            sprintf(buf, "seq2 ML=0x%02X, BL=%d, BIP=%d, T=%d, PL=0x%02X\n", MachineLocks, NumberOfBallsLocked, NumberOfBallsInPlay, CountBallsInTrough(), PlayerLockStatus[CurrentPlayer]);
+            Serial.write(buf);
+          }
+        }
+        if (GameModeStage==1 && CurrentTime>(GameModeStartTime+6000)) {
+          GameModeStage = 2;
+          QueueNotification(SOUND_EFFECT_VP_ODIN_PLEASED, 10);
+        }
+        if (GameModeStage && BallFirstSwitchHitTime) {
+          StormMultiballReady[CurrentPlayer] = true;
+          StormLampsLastChange = CurrentTime;
+          StandupHits[CurrentPlayer] = STANDUP_1;
+          SetGameMode(GAME_MODE_UNSTRUCTURED_PLAY);
+        }
+        break;
+
+      case GAME_MODE_STORM_ADD_A_BALL:
+        if (GameModeStartTime == 0) {
+          GameModeStartTime = CurrentTime;
+          GameModeEndTime = CurrentTime + 3000;
+          // Make sure neither ball kicks
+          Saucer1ScheduledEject = 0;
+          Saucer2ScheduledEject = 0;
+          GameModeStage = 0;
+          if (DEBUG_MESSAGES) {
+            Serial.write("Storm add a ball sequence\n");
+          }
+          PlayBackgroundSong(SOUND_EFFECT_BACKGROUND_MULTIBALL);
+
+          // FIX: actually serve the third ball from the trough
+          AddABall(false, MultiballBallSave != 0);
+        }
         specialAnimationRunning = true;
-        ShowLampAnimation(4, 41, (CurrentTime-GameModeStartTime), 21, false, false);
-      }
+        ShowLampAnimation(0, 20, (CurrentTime-GameModeStartTime), 20, false, false);
 
-      if (GameModeStage && BallFirstSwitchHitTime) {
-        if (DEBUG_MESSAGES) {
-          char buf[128];
-          sprintf(buf, "Number of balls in play (1) = %d\n", NumberOfBallsInPlay);
-          Serial.write(buf);
+
+        if (GameModeStage==0 && CurrentTime>(GameModeStartTime+3000)) {
+          GameModeStage = 1;
+          BallFirstSwitchHitTime = 0;
+          NumberOfBallsLocked = 0;
+          NumberOfBallsInPlay = TotalBallsLoaded;
+          if (DEBUG_MESSAGES) {
+            char buf[128];
+            sprintf(buf, "addaball ML=%d, BL=%d, BIP=%d, T=%d, PL=%d\n", MachineLocks, NumberOfBallsLocked, NumberOfBallsInPlay, CountBallsInTrough(), PlayerLockStatus[CurrentPlayer]);
+            Serial.write(buf);
+          }
         }
-        SetGameMode(GAME_MODE_UNSTRUCTURED_PLAY);        
-      }
-      break;
-      
-    case GAME_MODE_LOCK_SEQUENCE_2:
-      if (GameModeStartTime == 0) {
-        GameModeStartTime = CurrentTime;
-        GameModeEndTime = CurrentTime + 4000;        
-
-        GameModeStage = 0;
-        if (DEBUG_MESSAGES) {
-          Serial.write("Ball 2 lock sequence\n");
+        if (GameModeStage==1 && CurrentTime>(GameModeStartTime+6000)) {
+          GameModeStage = 2;
+          QueueNotification(SOUND_EFFECT_VP_RETURN_TO_VALHALLA, 10);
         }
-        PlayBackgroundSong(SOUND_EFFECT_BACKGROUND_STORM_READY);
-      }
-
-      if ( (((CurrentTime-GameModeStartTime)/3000)%2)==0 ) {
-        specialAnimationRunning = true;
-        ShowLampAnimation(3, 41, (CurrentTime-GameModeStartTime), 22, false, false);
-      }
-
-      if (GameModeStage==0 && CurrentTime>(GameModeStartTime+3000)) {
-        GameModeStage = 1;
-        BallFirstSwitchHitTime = 0;
-        NumberOfBallsLocked = CountBits(MachineLocks & LOCKS_ENGAGED_MASK);
-        if (DEBUG_MESSAGES) {
-          char buf[128];
-          sprintf(buf, "seq2 ML=0x%02X, BL=%d, BIP=%d, T=%d, PL=0x%02X\n", MachineLocks, NumberOfBallsLocked, NumberOfBallsInPlay, CountBallsInTrough(), PlayerLockStatus[CurrentPlayer]);
-          Serial.write(buf);
+        if (GameModeStage && BallFirstSwitchHitTime) {
+          // Kick the saucer balls
+          Saucer1ScheduledEject = CurrentTime + 250;
+          Saucer2ScheduledEject = CurrentTime + 750;
+          MachineLocks = 0;
+          NumberOfBallsLocked = 0;
+          NumberOfBallsInPlay = TotalBallsLoaded - CountBallsInTrough();
+          IncreasePlayfieldMultiplier(30000);
+          if (MultiballBallSave==0) BallSaveEndTime = 0;
+          SetGameMode(GAME_MODE_UNSTRUCTURED_PLAY);
         }
-      }
-
-      if (GameModeStage==1 && CurrentTime>(GameModeStartTime+6000)) {
-        GameModeStage = 2;
-        QueueNotification(SOUND_EFFECT_VP_ODIN_PLEASED, 10);
-      }
-
-      if (GameModeStage && BallFirstSwitchHitTime) {
-        StormMultiballReady[CurrentPlayer] = true;
-        StormLampsLastChange = CurrentTime;
-        StandupHits[CurrentPlayer] = STANDUP_1;
-        SetGameMode(GAME_MODE_UNSTRUCTURED_PLAY);        
-      }
-      break;
-
-    case GAME_MODE_STORM_ADD_A_BALL:
-      if (GameModeStartTime == 0) {
-        GameModeStartTime = CurrentTime;
-        GameModeEndTime = CurrentTime + 3000;        
-
-        // Make sure neither ball kicks
-        Saucer1ScheduledEject = 0;
-        Saucer2ScheduledEject = 0;
-
-        GameModeStage = 0;
-        if (DEBUG_MESSAGES) {
-          Serial.write("Storm add a ball sequence\n");
-        }
-        PlayBackgroundSong(SOUND_EFFECT_BACKGROUND_MULTIBALL);
-      }
-
-      specialAnimationRunning = true;
-      ShowLampAnimation(0, 20, (CurrentTime-GameModeStartTime), 20, false, false);
-
-      if (GameModeStage==0 && CurrentTime>(GameModeStartTime+3000)) {
-        GameModeStage = 1;
-        BallFirstSwitchHitTime = 0;
-        NumberOfBallsLocked = 0;
-        NumberOfBallsInPlay = 3;
-        if (DEBUG_MESSAGES) {
-          char buf[128];
-          sprintf(buf, "addaball ML=%d, BL=%d, BIP=%d, T=%d, PL=%d\n", MachineLocks, NumberOfBallsLocked, NumberOfBallsInPlay, CountBallsInTrough(), PlayerLockStatus[CurrentPlayer]);
-          Serial.write(buf);
-        }
-      }
-      if (GameModeStage==1 && CurrentTime>(GameModeStartTime+6000)) {
-        GameModeStage = 2;
-        QueueNotification(SOUND_EFFECT_VP_RETURN_TO_VALHALLA, 10);
-      }
-
-      if (GameModeStage && BallFirstSwitchHitTime) {
-        // Kick the saucer balls
-        Saucer1ScheduledEject = CurrentTime + 250;
-        Saucer2ScheduledEject = CurrentTime + 750;
-        MachineLocks = 0;
-        NumberOfBallsLocked = 0;
-        NumberOfBallsInPlay = 3;
-        
-        IncreasePlayfieldMultiplier(30000);
-        if (MultiballBallSave==0) BallSaveEndTime = 0;
-        SetGameMode(GAME_MODE_UNSTRUCTURED_PLAY);        
-      }
-      break;
+        break;
   }
-
   if ( !specialAnimationRunning && NumTiltWarnings <= MaxTiltWarnings ) {
     ShowBonusXLamps();
     ShowPlayfieldMultiplierLamps();
@@ -3404,9 +3412,7 @@ int ManageGameMode() {
     ShowDropTargetLamps();
     ShowShootAgainLamps();
   }
-
   UpdatePlayfieldDisplay();
-
   // Three types of display modes are shown here:
   // 1) score animation
   // 2) fly-bys
@@ -3423,7 +3429,6 @@ int ManageGameMode() {
       }
       if (scoreToShow == 0 || displayPhase % 2) scoreToShow = DISPLAY_OVERRIDE_BLANK_SCORE;
       byte countdownDisplay = (1 + CurrentPlayer) % 4;
-
       for (byte count = 0; count < 4; count++) {
         if (count == countdownDisplay) OverrideScoreDisplay(count, scoreToShow, DISPLAY_OVERRIDE_ANIMATION_NONE);
         else if (count != CurrentPlayer) OverrideScoreDisplay(count, DISPLAY_OVERRIDE_BLANK_SCORE, DISPLAY_OVERRIDE_ANIMATION_NONE);
@@ -3443,7 +3448,6 @@ int ManageGameMode() {
         ScoreAdditionAnimationStartTime = 0;
         ScoreAdditionAnimation = 0;
       }
-
       for (byte count = 0; count < 4; count++) {
         if (count == countdownDisplay) OverrideScoreDisplay(count, ScoreAdditionAnimation - remainingScore, DISPLAY_OVERRIDE_ANIMATION_NONE);
         else if (count != CurrentPlayer) OverrideScoreDisplay(count, DISPLAY_OVERRIDE_BLANK_SCORE, DISPLAY_OVERRIDE_ANIMATION_NONE);
@@ -3451,7 +3455,7 @@ int ManageGameMode() {
       }
     }
     if (ScoreAdditionAnimationStartTime) ShowPlayerScores(CurrentPlayer, false, false);
-    else ShowPlayerScores(0xFF, false, false); 
+    else ShowPlayerScores(0xFF, false, false);
   } else if (LastSpinnerHit != 0 && TotalSpins[CurrentPlayer]<SpinnerMaxGoal[CurrentPlayer]) {
     OverrideScoreDisplay(CurrentPlayer, SpinnerMaxGoal[CurrentPlayer]-TotalSpins[CurrentPlayer], DISPLAY_OVERRIDE_ANIMATION_NONE);
     if (CurrentTime>(LastSpinnerHit+3000)) {
@@ -3462,37 +3466,17 @@ int ManageGameMode() {
     }
   } else {
     ShowPlayerScores(CurrentPlayer, (BallFirstSwitchHitTime == 0) ? true : false, (BallFirstSwitchHitTime > 0 && ((CurrentTime - LastTimeScoreChanged) > 2000)) ? true : false);
-
-// this machine doesn't have player up lamps
-/*
-    // Show the player up lamp
-    if (BallFirstSwitchHitTime == 0) {
-      for (byte count = 0; count < 4; count++) {
-        RPU_SetLampState(LAMP_HEAD_PLAYER_1_UP + count, (((CurrentTime / 250) % 2) == 0 || CurrentPlayer != count) ? false : true);
-        RPU_SetLampState(LAMP_HEAD_1_PLAYER + count, ((count+1)==CurrentNumPlayers) ? true : false);
-      }
-    } else {
-      for (byte count = 0; count < 4; count++) {
-        RPU_SetLampState(LAMP_HEAD_PLAYER_1_UP + count, (CurrentPlayer == count) ? true : false);
-        RPU_SetLampState(LAMP_HEAD_1_PLAYER + count, ((count+1)==CurrentNumPlayers) ? true : false);
-      }
-    }
-*/    
   }
-
   // Check to see if ball is in the outhole
-  if ( /*(NumberOfBallsInPlay+NumberOfBallsLocked)<=TotalBallsLoaded &&*/ CountBallsInTrough()>(TotalBallsLoaded-(NumberOfBallsInPlay+NumberOfBallsLocked))) {
-
+  if ( CountBallsInTrough()>(TotalBallsLoaded-(NumberOfBallsInPlay+NumberOfBallsLocked))) {
     if (BallTimeInTrough == 0) {
-      // If this is the first time we're seeing too many balls in the trough, we'll wait to make sure 
+      // If this is the first time we're seeing too many balls in the trough, we'll wait to make sure
       // everything is settled
       BallTimeInTrough = CurrentTime;
     } else {
-      
       // Make sure the ball stays on the sensor for at least
       // 1 second to be sure that it's not bouncing or passing through
       if (CurrentTime > (BallTimeInTrough+1100)) {
-
         if (BallFirstSwitchHitTime == 0 && NumTiltWarnings <= MaxTiltWarnings) {
           // Nothing hit yet, so return the ball to the player
           if (DEBUG_MESSAGES) {
@@ -3508,31 +3492,27 @@ int ManageGameMode() {
           if (BallSaveEndTime && CurrentTime<(BallSaveEndTime+BALL_SAVE_GRACE_PERIOD)) {
             RPU_PushToTimedSolenoidStack(SOL_BALL_SERVE, BALL_SERVE_SOLENOID_TIME, CurrentTime + 100);
             QueueNotification(SOUND_EFFECT_VP_SHOOT_AGAIN, 10);
-            
             RPU_SetLampState(LAMP_SHOOT_AGAIN, 0);
             BallTimeInTrough = CurrentTime;
             returnState = MACHINE_STATE_NORMAL_GAMEPLAY;
-
             if (DEBUG_MESSAGES) {
               char buf[255];
               sprintf(buf, "BIT=%d, ML=0x%02X, LS=0x%02X, Numlocks=%d, NumBIP=%d\n", CountBallsInTrough(), MachineLocks, PlayerLockStatus[CurrentPlayer], NumberOfBallsLocked, NumberOfBallsInPlay);
               Serial.write(buf);
             }
-
-            BallSaveEndTime = 0;           
+            BallSaveEndTime = 0;
           } else {
-
             NumberOfBallsInPlay -= 1;
-if (NumberOfBallsInPlay==0) {
-  if (ScoreAdditionAnimationStartTime != 0) {
-    CurrentScores[CurrentPlayer] += ScoreAdditionAnimation;
-    ScoreAdditionAnimation = 0;
-    ScoreAdditionAnimationStartTime = 0;
-    }
-    ShowPlayerScores(0xFF, false, false);
-    Audio.StopAllAudio();
-    returnState = MACHINE_STATE_COUNTDOWN_BONUS;
-    }
+            if (NumberOfBallsInPlay==0) {
+              if (ScoreAdditionAnimationStartTime != 0) {
+                CurrentScores[CurrentPlayer] += ScoreAdditionAnimation;
+                ScoreAdditionAnimation = 0;
+                ScoreAdditionAnimationStartTime = 0;
+              }
+              ShowPlayerScores(0xFF, false, false);
+              Audio.StopAllAudio();
+              returnState = MACHINE_STATE_COUNTDOWN_BONUS;
+            }
           }
         }
       }
@@ -3540,7 +3520,6 @@ if (NumberOfBallsInPlay==0) {
   } else {
     BallTimeInTrough = 0;
   }
-
   LastTimeThroughLoop = CurrentTime;
   return returnState;
 }
@@ -3604,7 +3583,6 @@ int CountdownBonus(boolean curStateChanged) {
         Bonus[CurrentPlayer] = TotalBonus;
         ShowBonusInDisplay();
         BonusX[CurrentPlayer] -= 1;
-        if (BonusX[CurrentPlayer]==9) BonusX[CurrentPlayer] = 8;
         BonusXAnimationStart = CurrentTime;
         ShowBonusXLamps();
       } else {
@@ -3613,6 +3591,7 @@ int CountdownBonus(boolean curStateChanged) {
         BonusCountDownEndTime = CurrentTime + 1000;
       }
     }
+
     LastCountdownReportTime = CurrentTime;
   }
 
@@ -3761,13 +3740,13 @@ void HandleSaucerUpSwitch(byte switchIndex) {
       sprintf(buf, "Saw up on %d, ML=0x%02X, SM=0x%02X\n", switchIndex, MachineLocks, saucerMask);
       Serial.write(buf);
     }
-    
+
     if (MachineLocks & saucerMask) {
       // We're supposed to have a lock on the ball in this saucer, so this is unexpected
-      StartJailBreakMultiball();
+      StartJailBreakMultiball(switchIndex);
     }
   }
-    
+
 }
 
 
@@ -3803,10 +3782,10 @@ void HandleSaucerDownSwitch(byte switchIndex) {
         sprintf(buf, "lock ML=0x%02X, BL=%d, BIP=%d, T=%d, PL=0x%02X\n", MachineLocks, NumberOfBallsLocked, NumberOfBallsInPlay, CountBallsInTrough(), PlayerLockStatus[CurrentPlayer]);
         Serial.write(buf);
       }
-      
+
     } else if (StormMultiballRunning && NumberOfBallsInPlay>1) {
-      StormMultiballMegaJackpotReady = true;
-      
+      FeaturesCompleted[CurrentPlayer] |= FEATURE_JACKPOT_AWARDED;
+
       // Storm multiball handler
       // Figure out if there are one or two balls in saucers
       byte numBallsInSaucers = 1;
@@ -3814,30 +3793,27 @@ void HandleSaucerDownSwitch(byte switchIndex) {
       if (switchIndex==1 && UpperLockSwitchState[0]) numBallsInSaucers += 1;
 
       if (numBallsInSaucers==2) {
+        StormMultiballMegaJackpotReady = true;
+
         if (NumberOfBallsInPlay==2) {
-          // Add a ball
+          // Add a ball & award Double Jackpot
           SetGameMode(GAME_MODE_STORM_ADD_A_BALL);
           StartScoreAnimation( PlayfieldMultiplier * 2 * STORM_MULTIBALL_JACKPOT_VALUE );
           QueueNotification(SOUND_EFFECT_VP_DOUBLE_JACKPOT, 10);
         } else {
-          // Score a double Jackpot
-          if (switchIndex==0) {
-            Saucer1ScheduledEject = CurrentTime + 15000;
-            Saucer2ScheduledEject = CurrentTime + 3000;
-          } else if (switchIndex==1) {
-            Saucer2ScheduledEject = CurrentTime + 15000;
-            Saucer1ScheduledEject = CurrentTime + 3000;
-          }
+          // Score a Super Jackpot and open the 10-second Mega Jackpot window
+          Saucer1ScheduledEject = CurrentTime + 10000;
+          Saucer2ScheduledEject = CurrentTime + 10000;
           StartScoreAnimation( PlayfieldMultiplier * 5 * STORM_MULTIBALL_JACKPOT_VALUE );
           QueueNotification(SOUND_EFFECT_VP_SUPER_JACKPOT, 10);
-        }          
+        }
       } else {
-        // This is a regular jackpot
+        // Single saucer hit: award regular Jackpot and hold ball
         if (switchIndex==0) Saucer1ScheduledEject = CurrentTime + 15000;
         else if (switchIndex==1) Saucer2ScheduledEject = CurrentTime + 15000;
         PlaySoundEffect(SOUND_EFFECT_SAUCER_HOLD);
-        StartScoreAnimation( PlayfieldMultiplier * 2 * STORM_MULTIBALL_JACKPOT_VALUE );
-        QueueNotification(SOUND_EFFECT_VP_DOUBLE_JACKPOT, 10);
+        StartScoreAnimation( PlayfieldMultiplier * STORM_MULTIBALL_JACKPOT_VALUE );
+        QueueNotification(SOUND_EFFECT_VP_JACKPOT, 10);
       }
     } else if (LoopMultiballRunning && switchIndex==0 && LoopMultiballDoubleJackpotReady) {
       // During loop multiball, the top saucer can award a jackpot
@@ -3866,9 +3842,10 @@ void HandleSaucerDownSwitch(byte switchIndex) {
   } else {
     if (DEBUG_MESSAGES) {
       Serial.write("Handling saucer outside of game play\n");
-    }  
+    }
   }
 }
+
 
 
 boolean AwardCombo(byte comboFlag) {
@@ -3958,6 +3935,16 @@ int HandleSystemSwitches(int curState, byte switchHit) {
   return returnState;
 }
 
+void SpotReturnLane() {
+  for (byte count = 0; count < 4; count++) {
+    byte laneMask = (0x01 << count);
+    if ((ReturnLaneStatus[CurrentPlayer] & laneMask) == 0) {
+      ReturnLaneStatus[CurrentPlayer] |= laneMask;
+      PlaySoundEffect(SOUND_EFFECT_INLANE);
+      break;
+    }
+  }
+}
 
 boolean HandleDropTarget(byte bankNum, byte switchHit) {
 
@@ -3975,21 +3962,18 @@ boolean HandleDropTarget(byte bankNum, byte switchHit) {
 
   boolean centerTargetHit = (switchHit == SW_DROP_1_2 || switchHit == SW_DROP_2_2 || switchHit == SW_DROP_3_2);
 
-
   if (centerTargetHit && ExtraBallLit[CurrentPlayer] && bankNum == ExtraBallBank[CurrentPlayer]) {
     if (AwardExtraBall()) {
       ExtraBallLit[CurrentPlayer] = false;
     }
   }
 
-
-
   if (StormMultiballRunning) {
     AddToBonus(numTargetsDown);
     CurrentScores[CurrentPlayer] += PlayfieldMultiplier * 1000;
     boolean cleared = curBank->CheckIfBankCleared();
     if (cleared) {
-      if (BonusXIncreaseAvailable[CurrentPlayer]<8) BonusXIncreaseAvailable[CurrentPlayer] += 1;
+      SpotReturnLane();
       // Check to see if all are cleared
       if (DropTargets1.CheckIfBankCleared() && DropTargets2.CheckIfBankCleared() && DropTargets3.CheckIfBankCleared()) {
         CurrentScores[CurrentPlayer] += PlayfieldMultiplier * 2 * DROP_TARGET_JACKPOT_VALUE;
@@ -4013,7 +3997,7 @@ boolean HandleDropTarget(byte bankNum, byte switchHit) {
 
     boolean cleared = curBank->CheckIfBankCleared();
     if (cleared) {
-      if ((LoopMultiballRunning||SpinnerMultiballRunning) && BonusXIncreaseAvailable[CurrentPlayer]<8) BonusXIncreaseAvailable[CurrentPlayer] += 1;
+      SpotReturnLane();
       if (bankNum==DropTargetStage[CurrentPlayer]) {
         if (bankNum<2) {
           DropTargetStage[CurrentPlayer] += 1;
@@ -4059,7 +4043,7 @@ boolean HandleDropTarget(byte bankNum, byte switchHit) {
     CurrentScores[CurrentPlayer] += PlayfieldMultiplier * 2500;
     boolean cleared = curBank->CheckIfBankCleared();
     if (cleared) {
-      if ((LoopMultiballRunning||SpinnerMultiballRunning) && BonusXIncreaseAvailable[CurrentPlayer]<8) BonusXIncreaseAvailable[CurrentPlayer] += 1;
+      SpotReturnLane();
       curBank->ResetDropTargets(CurrentTime + 500, true);
       DropTargetResetTime[bankNum] = 0;
       PlaySoundEffect(SOUND_EFFECT_DROP_TARGET_RESET);
@@ -4076,7 +4060,7 @@ boolean HandleDropTarget(byte bankNum, byte switchHit) {
 
       boolean cleared = curBank->CheckIfBankCleared();
       if (cleared) {
-        if ((LoopMultiballRunning||SpinnerMultiballRunning) && BonusXIncreaseAvailable[CurrentPlayer]<8) BonusXIncreaseAvailable[CurrentPlayer] += 1;
+        SpotReturnLane();
 
         if (DropTargetStage[CurrentPlayer]<2) {
           DropTargetStage[CurrentPlayer] += 1;
@@ -4142,6 +4126,8 @@ boolean HandleDropTarget(byte bankNum, byte switchHit) {
 }
 
 
+
+
 void HandleSpinnerMultiball() {
   if (PlayerLockStatus[CurrentPlayer] & LOCK_2_ENGAGED) {
     LastSpinnerHit = CurrentTime;
@@ -4192,7 +4178,7 @@ void HandleLoopMultiball() {
       ReleaseLockedBall(0);
       // Relinquish locked standups
       StandupHits[CurrentPlayer] &= ~STANDUPS_FOR_LOCK_1;
-      
+
       LoopMultiballRunning = true;
       if (MultiballBallSave) {
         BallSaveEndTime = CurrentTime + ((unsigned long)BallSaveNumSeconds)*1000;
@@ -4205,13 +4191,13 @@ void HandleLoopMultiball() {
       LoopMultiballJackpotReady = false;
       if (Saucer1ScheduledEject) {
         QueueNotification(SOUND_EFFECT_VP_MEGA_JACKPOT, 10);
-        StartScoreAnimation( ((unsigned long)LoopMulitballGoal[CurrentPlayer]) * PlayfieldMultiplier * 10 * LOOP_AND_SPINNER_JACKPOT_VALUE );
+        StartScoreAnimation( ((unsigned long)LoopMulitballGoal[CurrentPlayer]) * PlayfieldMultiplier * 5 * LOOP_AND_SPINNER_JACKPOT_VALUE );
       } else {
         QueueNotification(SOUND_EFFECT_VP_JACKPOT, 9);
         FeaturesCompleted[CurrentPlayer] |= FEATURE_JACKPOT_AWARDED;
         StartScoreAnimation( ((unsigned long)LoopMulitballGoal[CurrentPlayer]) * PlayfieldMultiplier * LOOP_AND_SPINNER_JACKPOT_VALUE );
       }
-    } 
+    }
   }
 }
 
@@ -4515,10 +4501,13 @@ void HandleGamePlaySwitches(byte switchHit) {
         if (StormMultiballRunning && StormMultiballMegaJackpotReady) {
           if (Saucer1ScheduledEject && Saucer2ScheduledEject) {
             StormMultiballMegaJackpotReady = false;
+            Saucer1ScheduledEject = CurrentTime; // <-- Kicks Saucer 1 immediately
+            Saucer2ScheduledEject = CurrentTime; // <-- Kicks Saucer 2 immediately
             QueueNotification(SOUND_EFFECT_VP_MEGA_JACKPOT, 10);
-            StartScoreAnimation(PlayfieldMultiplier * 10 * STORM_MULTIBALL_JACKPOT_VALUE);
+            StartScoreAnimation(PlayfieldMultiplier * 15 * STORM_MULTIBALL_JACKPOT_VALUE);
           }
         }
+
         if (BonusXIncreaseAvailable[CurrentPlayer]) {
           BonusXIncreaseAvailable[CurrentPlayer] -= 1;
           IncreaseBonusX();
@@ -4567,7 +4556,6 @@ void HandleGamePlaySwitches(byte switchHit) {
       break;
 
     case SW_LEFT_RETURN_LANE_TOP:
-      LoopMultiballCounter = 0;
       if (ReturnLaneStatus[CurrentPlayer]&0x01) {
         CurrentScores[CurrentPlayer] += PlayfieldMultiplier * 3000;
         PlaySoundEffect(SOUND_EFFECT_INLANE_LIT);
@@ -4581,7 +4569,6 @@ void HandleGamePlaySwitches(byte switchHit) {
       break;
 
     case SW_RIGHT_RETURN_LANE_TOP:
-      LoopMultiballCounter = 0;
       if (ReturnLaneStatus[CurrentPlayer]&0x02) {
         CurrentScores[CurrentPlayer] += PlayfieldMultiplier * 3000;
         PlaySoundEffect(SOUND_EFFECT_INLANE_LIT);
@@ -4695,22 +4682,21 @@ int RunGamePlayMode(int curState, boolean curStateChanged) {
   unsigned long lastBallFirstSwitchHitTime = BallFirstSwitchHitTime;
 
   while ( (switchHit = RPU_PullFirstFromSwitchStack()) != SWITCH_STACK_EMPTY ) {
-    returnState = HandleSystemSwitches(curState, switchHit);
+    returnState = HandleSystemSwitches(returnState, switchHit);
     if (NumTiltWarnings <= MaxTiltWarnings) HandleGamePlaySwitches(switchHit);
   }
 
   if (CreditResetPressStarted) {
-    if (CurrentBallInPlay < 2) {
-      // If we haven't finished the first ball, we can add players
-      AddPlayer();
+    if (CurrentBallInPlay < 2 && AddPlayer()) {
+      // Added a player on Ball 1
       if (DEBUG_MESSAGES) {
         Serial.write("Start game button pressed\n\r");
       }
       CreditResetPressStarted = 0;
     } else {
+      // Either Ball 2+, or 4 players already in game: allow hold-to-reset
       if (RPU_ReadSingleSwitchState(SW_CREDIT_RESET)) {
         if (TimeRequiredToResetGame != 99 && (CurrentTime - CreditResetPressStarted) >= ((unsigned long)TimeRequiredToResetGame*1000)) {
-          // If the first ball is over, pressing start again resets the game
           if (Credits >= 1 || FreePlayMode) {
             if (!FreePlayMode) {
               Credits -= 1;
@@ -4725,25 +4711,25 @@ int RunGamePlayMode(int curState, boolean curStateChanged) {
         CreditResetPressStarted = 0;
       }
     }
-
   }
 
   if (lastBallFirstSwitchHitTime==0 && BallFirstSwitchHitTime!=0) {
     BallSaveEndTime = BallFirstSwitchHitTime + ((unsigned long)BallSaveNumSeconds)*1000;
   }
-  if (CurrentTime>(BallSaveEndTime+BALL_SAVE_GRACE_PERIOD)) {
+  if (BallSaveEndTime && CurrentTime>(BallSaveEndTime+BALL_SAVE_GRACE_PERIOD)) {
     BallSaveEndTime = 0;
   }
 
   if (!ScrollingScores && CurrentScores[CurrentPlayer] > RPU_OS_MAX_DISPLAY_SCORE) {
-    CurrentScores[CurrentPlayer] -= RPU_OS_MAX_DISPLAY_SCORE;
+    CurrentScores[CurrentPlayer] -= (RPU_OS_MAX_DISPLAY_SCORE + 1);
     if (!TournamentScoring) AddSpecialCredit();
   }
 
   if (scoreAtTop != CurrentScores[CurrentPlayer]) {
     LastTimeScoreChanged = CurrentTime;
+
     if (!TournamentScoring) {
-      if (ExtraBallValue != 0 && !ExtraBallCollected && !ExtraBallLit[CurrentPlayer] &&
+      if (returnState == MACHINE_STATE_NORMAL_GAMEPLAY && ExtraBallValue != 0 && !ExtraBallCollected && !ExtraBallLit[CurrentPlayer] &&
         scoreAtTop < ExtraBallValue && CurrentScores[CurrentPlayer] >= ExtraBallValue) {
         ExtraBallLit[CurrentPlayer] = true;
       ExtraBallBank[CurrentPlayer] = 0;
@@ -4761,12 +4747,10 @@ int RunGamePlayMode(int curState, boolean curStateChanged) {
           }
         }
     }
-
   }
 
   return returnState;
 }
-
 
 
 unsigned long LastLEDUpdateTime = 0;
