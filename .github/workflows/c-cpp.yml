@@ -1,26 +1,42 @@
-name: Compile Arduino Sketch
+name: Compile Storm23
 
 on:
-  workflow_dispatch:
   push:
-    paths:
-      - 'Storm23/**'
-      - '.github/workflows/compile.yml'
+    branches: [ main ]
   pull_request:
-    paths:
-      - 'Storm23/**'
-      - '.github/workflows/compile.yml'
+    branches: [ main ]
+  workflow_dispatch:
 
 jobs:
   build:
     runs-on: ubuntu-latest
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Compile sketch for Mega 2560
-        uses: arduino/compile-sketches@v1
+      - name: Prepare Storm23 sketch folder
+        run: |
+          mkdir -p Storm23
+          cp *.ino *.h *.cpp Storm23/
+
+      - name: Install Arduino CLI
+        uses: arduino/setup-arduino-cli@v2
+
+      - name: Install AVR core and WAV Trigger library
+        run: |
+          arduino-cli core update-index
+          arduino-cli core install arduino:avr
+          arduino-cli config init
+          arduino-cli config set library.enable_unsafe_install true
+          arduino-cli lib install --git-url https://github.com
+
+      - name: Compile for Arduino Mega 2560
+        run: |
+          arduino-cli compile --fqbn arduino:avr:mega --output-dir ./build Storm23
+
+      - name: Upload compiled firmware (.hex)
+        uses: actions/upload-artifact@v4
         with:
-          fqbn: arduino:avr:mega
-          sketch-paths: |
-            Storm23
+          name: Storm23-firmware
+          path: build/*.hex
