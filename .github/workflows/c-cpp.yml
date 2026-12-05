@@ -1,47 +1,15 @@
-name: Build Arduino Sketch
+name: Compile Mega 2560 Pro Sketch
 
-on:
-  push:
-    branches: [ main, master ]
-  pull_request:
-    branches: [ main, master ]
+on: [push, pull_request]
 
 jobs:
   build:
     runs-on: ubuntu-latest
-
     steps:
-      # 1. Check out your repository code
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      # 2. Install the Arduino CLI
-      - name: Setup Arduino CLI
-        uses: arduino/setup-arduino-cli@v2
-
-      # 3. Enable unsafe git/zip installs in arduino-cli config
-      - name: Configure Arduino CLI
-        run: |
-          arduino-cli config init --overwrite
-          arduino-cli config set library.enable_unsafe_install true
-
-      # 4. Install the board core (e.g., arduino:avr, esp32:esp32, etc.)
-      - name: Install Board Platform
-        run: |
-          arduino-cli core update-index
-          arduino-cli core install arduino:avr
-
-      # 5. Install standard and Git-based libraries
-      - name: Install Libraries
-        run: |
-          arduino-cli lib update-index
-          # Standard Library Manager example:
-          # arduino-cli lib install "Adafruit NeoPixel"
-          
-          # Git URL example (must end in .git, optional #branch or #tag at the end):
-          arduino-cli lib install --git-url https://github.com
-
-      # 6. Compile the sketch
       - name: Compile Sketch
-        run: |
-          arduino-cli compile --fqbn arduino:avr:uno path/to/your_sketch
+        uses: arduino/compile-sketches@v1
+        with:
+          fqbn: arduino:avr:mega
