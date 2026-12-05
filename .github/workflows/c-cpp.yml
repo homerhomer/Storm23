@@ -1,42 +1,47 @@
-name: Compile Storm23
+name: Build Arduino Sketch
 
 on:
   push:
-    branches: [ main ]
+    branches: [ main, master ]
   pull_request:
-    branches: [ main ]
-  workflow_dispatch:
+    branches: [ main, master ]
 
 jobs:
   build:
     runs-on: ubuntu-latest
 
     steps:
+      # 1. Check out your repository code
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Prepare Storm23 sketch folder
-        run: |
-          mkdir -p Storm23
-          cp *.ino *.h *.cpp Storm23/
-
-      - name: Install Arduino CLI
+      # 2. Install the Arduino CLI
+      - name: Setup Arduino CLI
         uses: arduino/setup-arduino-cli@v2
 
-      - name: Install AVR core and WAV Trigger library
+      # 3. Enable unsafe git/zip installs in arduino-cli config
+      - name: Configure Arduino CLI
+        run: |
+          arduino-cli config init --overwrite
+          arduino-cli config set library.enable_unsafe_install true
+
+      # 4. Install the board core (e.g., arduino:avr, esp32:esp32, etc.)
+      - name: Install Board Platform
         run: |
           arduino-cli core update-index
           arduino-cli core install arduino:avr
-          arduino-cli config init
-          arduino-cli config set library.enable_unsafe_install true
+
+      # 5. Install standard and Git-based libraries
+      - name: Install Libraries
+        run: |
+          arduino-cli lib update-index
+          # Standard Library Manager example:
+          # arduino-cli lib install "Adafruit NeoPixel"
+          
+          # Git URL example (must end in .git, optional #branch or #tag at the end):
           arduino-cli lib install --git-url https://github.com
 
-      - name: Compile for Arduino Mega 2560
+      # 6. Compile the sketch
+      - name: Compile Sketch
         run: |
-          arduino-cli compile --fqbn arduino:avr:mega --output-dir ./build Storm23
-
-      - name: Upload compiled firmware (.hex)
-        uses: actions/upload-artifact@v4
-        with:
-          name: Storm23-firmware
-          path: build/*.hex
+          arduino-cli compile --fqbn arduino:avr:uno path/to/your_sketch
