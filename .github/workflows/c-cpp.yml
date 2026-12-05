@@ -1,6 +1,9 @@
-name: Compile Mega 2560 Pro Sketch
+name: Compile Storm23 Sketch
 
-on: [push, pull_request]
+on:
+  push: # Triggers on pushes to ANY branch
+  pull_request: # Triggers on pull requests to ANY branch
+  workflow_dispatch:
 
 jobs:
   build:
@@ -9,7 +12,9 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Compile Sketch
+      - name: Compile sketch for Arduino Mega 2560
         uses: arduino/compile-sketches@v1
         with:
           fqbn: arduino:avr:mega
+          sketch-paths: |
+            Storm23.ino
