@@ -28,10 +28,10 @@
 //    multi stil qualified after someone kicked it?
 //    multi balls should be unqualified when storm (or others?) are kicked
 //    outlanes - no sound?
-//    Should we be locking a ball if multiball is running!?
+//    Should we be locking a ball if multiball is running!?  [STEP 2 FIX guards this - retest]
 //        if (!multiballRunning) QueueNotification(SOUND_EFFECT_VP_BALL_1_LOCKED, 10);
 //        LockBall(0);
-//    multi still qualified after locks have been ejected?
+//    multi still qualified after locks have been ejected?  [STEP 1 resync should cover this - retest]
 //    ball missing with 4 player reverts to 1 player game?
 //
 
@@ -873,7 +873,7 @@ void ShowLoopAndSpinnerLamps() {
   } else {
 
     if ( SpinnerMultiballRunning ) {
-      int spinnerFlash = ((CurrentTime/1000)%2) ? 250 : 50;
+      int spinnerFlash = SpinnerMultiballJackpotReady ? 75 : 250;
       RPU_SetLampState(LAMP_SPINNER, 1, 0, spinnerFlash);
     } else {
       boolean spinnerOn = (LoopSpinnerAlternation%2) || (SpinnerLitEndTime!=0);
@@ -1693,7 +1693,8 @@ void UpdateLockStatus() {
     lockSwitchDownTransition = false;
     lockSwitchUpTransition = false;
 
-    if (RPU_ReadSingleSwitchState(SW_SAUCER_1-count)) {
+    byte saucerSwitch = (count==0) ? SW_SAUCER_1 : SW_SAUCER_2;
+    if (RPU_ReadSingleSwitchState(saucerSwitch)) {
       UpperLockSwitchUpTime[count] = 0;
       if (UpperLockSwitchDownTime[count]==0) {
         UpperLockSwitchDownTime[count] = CurrentTime;
@@ -1760,7 +1761,8 @@ void UpdateLockStatus() {
         for (byte count=0; count<2; count++) UpperLockSwitchState[count] = false;
         MachineLocks = InitializeMachineLocksBasedOnSwitches();
         NumberOfBallsLocked = CountBits(MachineLocks & LOCKS_ENGAGED_MASK);
-        NumberOfBallsInPlay = TotalBallsLoaded - (NumberOfBallsLocked + CountBallsInTrough());
+        byte ballsAccountedFor = NumberOfBallsLocked + CountBallsInTrough();
+        NumberOfBallsInPlay = (TotalBallsLoaded > ballsAccountedFor) ? (TotalBallsLoaded - ballsAccountedFor) : 0;
 
         // Adjust player locks as necessary
         UpdatePlayerLocks();
@@ -1827,7 +1829,7 @@ void ReleaseLockedBall(byte lockIndex) {
 
   if (PlayerLockStatus[CurrentPlayer]&(LOCK_1_ENGAGED<<lockIndex)) {
     // This ball can be released
-    NumberOfBallsLocked -= 1;
+    if (NumberOfBallsLocked) NumberOfBallsLocked -= 1;
     NumberOfBallsInPlay += 1;
     
     if (lockIndex==0) RPU_PushToSolenoidStack(SOL_SAUCER_1, SAUCER_KICKOUT_TIME + SaucerEjectStrength*3, true);
@@ -1847,9 +1849,11 @@ void ReleaseLockedBall(byte lockIndex) {
 void EjectUnlockedBall(byte saucerIndex) {
 
   if (MachineLocks & (LOCK_1_ENGAGED<<saucerIndex)) {
-    char buf[128];
-    sprintf(buf, "** eject requested, but %d is machine locked (0x%02X)\n", saucerIndex, MachineLocks);
-    Serial.write(buf);
+    if (DEBUG_MESSAGES) {
+      char buf[128];
+      sprintf(buf, "** eject requested, but %d is machine locked (0x%02X)\n", saucerIndex, MachineLocks);
+      Serial.write(buf);
+    }
     return;
   }
   
@@ -2999,7 +3003,12 @@ void AnnounceStatus() {
 
 
 boolean AddABall(boolean ballLocked = false, boolean ballSave = true) {
-  if (NumberOfBallsInPlay>=TotalBallsLoaded) return false;
+  // Balls that are in play *or* locked are already accounted for
+  if ((NumberOfBallsInPlay + NumberOfBallsLocked) >= TotalBallsLoaded) return false;
+
+  // Nothing to serve unless there's a ball in the trough. Check before touching
+  // the counters so a failed add can't leave them off by one.
+  if (CountBallsInTrough()==0) return false;
 
   if (ballLocked) {
     NumberOfBallsLocked += 1;
@@ -3007,15 +3016,7 @@ boolean AddABall(boolean ballLocked = false, boolean ballSave = true) {
     NumberOfBallsInPlay += 1;
   }
 
-  if (CountBallsInTrough()) {
-    RPU_PushToTimedSolenoidStack(SOL_BALL_SERVE, BALL_SERVE_SOLENOID_TIME, CurrentTime + 100);    
-  } else {
-    if (ballLocked) {
-      if (NumberOfBallsInPlay) NumberOfBallsInPlay -= 1;
-    } else {
-      return false;
-    }
-  }
+  RPU_PushToTimedSolenoidStack(SOL_BALL_SERVE, BALL_SERVE_SOLENOID_TIME, CurrentTime + 100);
 
   if (ballSave) {
     if (BallSaveEndTime) BallSaveEndTime += 10000;
@@ -3277,7 +3278,9 @@ int ManageGameMode() {
         if (CurrentTime > PlayfieldMultiplierExpiration && NumberOfBallsInPlay==1) {
           PlayfieldMultiplierExpiration = 0;
           PlayfieldMultiplier = 1;
+          RestoreBackgroundSong();
         } else {
+
           ClearDisplayOverride(CurrentPlayer);
           for (byte count = 0; count < 4; count++) {
             if (count != CurrentPlayer) OverrideScoreDisplay(count, PlayfieldMultiplier, DISPLAY_OVERRIDE_ANIMATION_BOUNCE);
@@ -3534,7 +3537,7 @@ OverrideScoreDisplay(CurrentPlayer, SpinnerMultiballJackpotValue * PlayfieldMult
             }
             BallSaveEndTime = 0;
           } else {
-            NumberOfBallsInPlay -= 1;
+            if (NumberOfBallsInPlay) NumberOfBallsInPlay -= 1;
             if (NumberOfBallsInPlay==0) {
               if (ScoreAdditionAnimationStartTime != 0) {
                 CurrentScores[CurrentPlayer] += ScoreAdditionAnimation;
@@ -3802,7 +3805,7 @@ void HandleSaucerDownSwitch(byte switchIndex) {
       Serial.write(buf);
     }
 
-    if (NumberOfBallsInPlay<2 && PlayerLockStatus[CurrentPlayer] & (LOCK_1_AVAILABLE<<switchIndex)) {
+    if (NumberOfBallsInPlay<2 && (PlayerLockStatus[CurrentPlayer] & (LOCK_1_AVAILABLE<<switchIndex))) {
       // Our lock is available, so we should lock
       LockBall(switchIndex, false);
       QueueNotification(SOUND_EFFECT_VP_BALL_LOCKED, 10);
@@ -3853,13 +3856,15 @@ void HandleSaucerDownSwitch(byte switchIndex) {
       Saucer1ScheduledEject = CurrentTime + 10000;
       StartScoreAnimation( ((unsigned long)LoopMulitballGoal[CurrentPlayer]) * PlayfieldMultiplier * 2 * LOOP_MULTIBALL_JACKPOT_VALUE );
       QueueNotification(SOUND_EFFECT_VP_DOUBLE_JACKPOT, 10);
-    } else if (SpinnerMultiballRunning && NumberOfBallsInPlay > 1) {
+    } else if (SpinnerMultiballRunning && NumberOfBallsInPlay > 1 && SpinnerMultiballJackpotReady) {
+      SpinnerMultiballJackpotReady = false;
+
       // Check if the other saucer is already holding a ball for a Double Jackpot
       byte numBallsInSaucers = 1;
       if (switchIndex == 0 && UpperLockSwitchState[1]) numBallsInSaucers += 1;
       if (switchIndex == 1 && UpperLockSwitchState[0]) numBallsInSaucers += 1;
 
-      unsigned long award = SpinnerMultiballJackpotValue * PlayfieldMultiplier;
+      unsigned long award = SPINNER_MULTIBALL_JACKPOT_VALUE * PlayfieldMultiplier;
       FeaturesCompleted[CurrentPlayer] |= FEATURE_JACKPOT_AWARDED;
 
       if (numBallsInSaucers == 2) {
@@ -3877,11 +3882,13 @@ void HandleSaucerDownSwitch(byte switchIndex) {
 
       StartScoreAnimation(award);
 
+
       // Reset jackpot value back to base for the next spinner build cycle
       SpinnerMultiballJackpotValue = SPINNER_MULTIBALL_JACKPOT_VALUE;
       SpinnerMultiballJackpotMultiplier = 1;
       SpinnerMultiballDisplayTime = CurrentTime;
     } else {
+
 
       CurrentScores[CurrentPlayer] += PlayfieldMultiplier * 1000;
       PlaySoundEffect(SOUND_EFFECT_SAUCER_REJECTED);
@@ -3892,7 +3899,8 @@ void HandleSaucerDownSwitch(byte switchIndex) {
       }
       EjectUnlockedBall(switchIndex);
       if (NumberOfBallsInPlay<2) SpotStandupTarget(switchIndex);
-      LastSaucer1Hit = CurrentTime;
+      if (switchIndex==0) LastSaucer1Hit = CurrentTime;
+      else LastSaucer2Hit = CurrentTime;
     }
   } else {
     if (DEBUG_MESSAGES) {
@@ -4179,12 +4187,18 @@ boolean HandleDropTarget(byte bankNum, byte switchHit) {
 }
 
 
-
-
 void HandleSpinnerMultiball() {
   if (SpinnerMultiballRunning) {
-    SpinnerMultiballJackpotValue += 1000;
-    SpinnerMultiballDisplayTime = CurrentTime;
+    TotalSpins[CurrentPlayer] += 1;
+    if ((TotalSpins[CurrentPlayer] % 15) == 0) {
+      SpinnerMultiballJackpotReady = true;
+      if (PlayfieldMultiplier < 4) {
+        PlayfieldMultiplier += 1;
+        PlaySoundEffect(SOUND_EFFECT_PLAYFIELD_X_INCREASED);
+      } else {
+        PlaySoundEffect(SOUND_EFFECT_SPINNER_MAX);
+      }
+    }
     return;
   }
 
@@ -4201,8 +4215,12 @@ void HandleSpinnerMultiball() {
       if (SpinnerMaxGoal[CurrentPlayer]<226) SpinnerMaxGoal[CurrentPlayer] += 25;
       QueueNotification(SOUND_EFFECT_VP_SPINNER_MULTIBALL_START, 10);
 
-      IncreasePlayfieldMultiplier(15000);
-      IncreasePlayfieldMultiplier(15000);
+      // Keep current PlayfieldMultiplier and add 30 seconds to the frozen timer (just like Loop Multiball)
+      unsigned long duration = 30000;
+      if (HoldoverAwards[CurrentPlayer] & HOLDOVER_TIMER_MULTIPLIER) duration *= 2;
+      if (PlayfieldMultiplierExpiration) PlayfieldMultiplierExpiration += duration;
+      else PlayfieldMultiplierExpiration = CurrentTime + duration;
+
       ReleaseLockedBall(1);
 
       // Relinquish locked standups
@@ -4210,19 +4228,14 @@ void HandleSpinnerMultiball() {
 
       SpinnerMultiballRunning = true;
 
-      SpinnerMultiballJackpotValue = SPINNER_MULTIBALL_JACKPOT_VALUE;
-      SpinnerMultiballJackpotMultiplier = 1;
-      SpinnerMultiballDisplayTime = CurrentTime;
-
       if (MultiballBallSave) {
         BallSaveEndTime = CurrentTime + ((unsigned long)BallSaveNumSeconds)*1000;
       }
-      SpinnerMultiballJackpotReady = true;
+      SpinnerMultiballJackpotReady = false;
       PlayBackgroundSong(SOUND_EFFECT_BACKGROUND_MULTIBALL);
     }
   }
 }
-
 
 
 
@@ -4595,7 +4608,7 @@ void HandleGamePlaySwitches(byte switchHit) {
       HandleLoopSpinnerAlternation(SW_SPINNER);
       if (LastLeftInlane) AwardCombo(COMBO_LEFT_TO_SPINNER);
       if (SpinnerMultiballRunning) {
-        CurrentScores[CurrentPlayer] += 250 * PlayfieldMultiplier;
+        CurrentScores[CurrentPlayer] += 1000 * PlayfieldMultiplier;
         PlaySoundEffect(SOUND_EFFECT_SPINNER_MAX);
       } else if (SpinnerFrenzyEndTime) {
         CurrentScores[CurrentPlayer] += 2500 * PlayfieldMultiplier;
