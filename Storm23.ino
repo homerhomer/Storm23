@@ -416,6 +416,10 @@ boolean LoopMultiballDoubleJackpotReady;
 boolean SpinnerMultiballRunning;
 boolean SpinnerMultiballJackpotReady;
 boolean SpinnerMultiballDoubleJackpotReady;
+unsigned long SpinnerMultiballJackpotValue = 0;
+byte SpinnerMultiballJackpotMultiplier = 1;
+unsigned long SpinnerMultiballDisplayTime = 0;
+
 boolean StormMultiballReady[4];
 boolean StormMultiballRunning;
 boolean StormMultiballMegaJackpotReady;
@@ -853,13 +857,13 @@ void ShowLoopAndSpinnerLamps() {
     byte lampPhase = (CurrentTime/250)%3;
     if (CombosAchieved[CurrentPlayer]&COMBO_LEFT_TO_LOOP) lampPhase = 0;
     RPU_SetLampState(LAMP_LEFT_ADV_MULTIPLIER, lampPhase==1);
-    RPU_SetLampState(LAMP_RIGHT_ADV_MULTIPLIER, lampPhase==2);    
+    RPU_SetLampState(LAMP_RIGHT_ADV_MULTIPLIER, lampPhase==2);
     RPU_SetLampState(LAMP_SPINNER, (CombosAchieved[CurrentPlayer]&COMBO_LEFT_TO_SPINNER)?0:1, 0, 100);
   } else if (LastRightInlane) {
     byte lampPhase = (CurrentTime/250)%3;
     if (CombosAchieved[CurrentPlayer]&COMBO_RIGHT_TO_LOOP) lampPhase = 0;
     RPU_SetLampState(LAMP_LEFT_ADV_MULTIPLIER, lampPhase==2);
-    RPU_SetLampState(LAMP_RIGHT_ADV_MULTIPLIER, lampPhase==1);    
+    RPU_SetLampState(LAMP_RIGHT_ADV_MULTIPLIER, lampPhase==1);
     RPU_SetLampState(LAMP_SPINNER, 0);
   } else if (SpinnerFrenzyEndTime) {
     byte lampPhase = (CurrentTime/125)%3;
@@ -892,11 +896,12 @@ void ShowLoopAndSpinnerLamps() {
       RPU_SetLampState(LAMP_RIGHT_ADV_MULTIPLIER, 0);
     }
 
-    
+
     RPU_SetLampState(LAMP_ADV_BONUS_MULTIPLIER, BonusXIncreaseAvailable[CurrentPlayer]?1:0, 0, (BonusXIncreaseAvailable[CurrentPlayer]>1)?225:0);
   }
-  
+
 }
+
 
 
 void ShowDropTargetLamps() {
@@ -2580,6 +2585,9 @@ void ResetMultiballFlags() {
   SpinnerMultiballRunning = false;
   SpinnerMultiballJackpotReady = false;
   SpinnerMultiballDoubleJackpotReady = false;
+  SpinnerMultiballJackpotValue = 0;
+  SpinnerMultiballJackpotMultiplier = 1;
+  SpinnerMultiballDisplayTime = 0;
   StormMultiballRunning = false;
   StormMultiballMegaJackpotReady = false;
   JailBreakMultiballRunning = false;
@@ -3151,6 +3159,12 @@ int ManageGameMode() {
         DropTargetResetTime[2] = 0;
       }
 
+
+      if (SpinnerMultiballRunning) {
+        TotalSpins[CurrentPlayer] = 0;
+      }
+
+
       ResetMultiballFlags();
 
 
@@ -3473,9 +3487,18 @@ int ManageGameMode() {
     } else {
       ShowPlayerScores(CurrentPlayer, false, false);
     }
+  } else if (SpinnerMultiballRunning && SpinnerMultiballDisplayTime != 0) {
+OverrideScoreDisplay(CurrentPlayer, SpinnerMultiballJackpotValue * PlayfieldMultiplier, DISPLAY_OVERRIDE_ANIMATION_NONE);
+    if (CurrentTime > (SpinnerMultiballDisplayTime + 2500)) {
+      SpinnerMultiballDisplayTime = 0;
+      ShowPlayerScores(0xFF, false, false);
+    } else {
+      ShowPlayerScores(CurrentPlayer, false, false);
+    }
   } else {
     ShowPlayerScores(CurrentPlayer, (BallFirstSwitchHitTime == 0) ? true : false, (BallFirstSwitchHitTime > 0 && ((CurrentTime - LastTimeScoreChanged) > 2000)) ? true : false);
   }
+
   // Check to see if ball is in the outhole
   if ( CountBallsInTrough()>(TotalBallsLoaded-(NumberOfBallsInPlay+NumberOfBallsLocked))) {
     if (BallTimeInTrough == 0) {
@@ -3830,13 +3853,36 @@ void HandleSaucerDownSwitch(byte switchIndex) {
       Saucer1ScheduledEject = CurrentTime + 10000;
       StartScoreAnimation( ((unsigned long)LoopMulitballGoal[CurrentPlayer]) * PlayfieldMultiplier * 2 * LOOP_MULTIBALL_JACKPOT_VALUE );
       QueueNotification(SOUND_EFFECT_VP_DOUBLE_JACKPOT, 10);
-    } else if (SpinnerMultiballRunning && switchIndex==1 && SpinnerMultiballDoubleJackpotReady) {
-      // During spinner multiball, the right saucer can award a jackpot
-      SpinnerMultiballDoubleJackpotReady = false;
-      Saucer2ScheduledEject = CurrentTime + 10000;
-      StartScoreAnimation( PlayfieldMultiplier * 2 * SPINNER_MULTIBALL_JACKPOT_VALUE );
-      QueueNotification(SOUND_EFFECT_VP_DOUBLE_JACKPOT, 10);
+    } else if (SpinnerMultiballRunning && NumberOfBallsInPlay > 1) {
+      // Check if the other saucer is already holding a ball for a Double Jackpot
+      byte numBallsInSaucers = 1;
+      if (switchIndex == 0 && UpperLockSwitchState[1]) numBallsInSaucers += 1;
+      if (switchIndex == 1 && UpperLockSwitchState[0]) numBallsInSaucers += 1;
+
+      unsigned long award = SpinnerMultiballJackpotValue * PlayfieldMultiplier;
+      FeaturesCompleted[CurrentPlayer] |= FEATURE_JACKPOT_AWARDED;
+
+      if (numBallsInSaucers == 2) {
+        // Both saucers occupied: award Double Jackpot and kick both immediately
+        award *= 2;
+        QueueNotification(SOUND_EFFECT_VP_DOUBLE_JACKPOT, 10);
+        Saucer1ScheduledEject = CurrentTime;
+        Saucer2ScheduledEject = CurrentTime;
+      } else {
+        // Single saucer hit: award regular Jackpot and hold briefly
+        QueueNotification(SOUND_EFFECT_VP_JACKPOT, 10);
+        if (switchIndex == 0) Saucer1ScheduledEject = CurrentTime + 3000;
+        else Saucer2ScheduledEject = CurrentTime + 3000;
+      }
+
+      StartScoreAnimation(award);
+
+      // Reset jackpot value back to base for the next spinner build cycle
+      SpinnerMultiballJackpotValue = SPINNER_MULTIBALL_JACKPOT_VALUE;
+      SpinnerMultiballJackpotMultiplier = 1;
+      SpinnerMultiballDisplayTime = CurrentTime;
     } else {
+
       CurrentScores[CurrentPlayer] += PlayfieldMultiplier * 1000;
       PlaySoundEffect(SOUND_EFFECT_SAUCER_REJECTED);
       // Have to request eject before spotting standup target
@@ -3854,8 +3900,6 @@ void HandleSaucerDownSwitch(byte switchIndex) {
     }
   }
 }
-
-
 
 boolean AwardCombo(byte comboFlag) {
 
@@ -4138,6 +4182,12 @@ boolean HandleDropTarget(byte bankNum, byte switchHit) {
 
 
 void HandleSpinnerMultiball() {
+  if (SpinnerMultiballRunning) {
+    SpinnerMultiballJackpotValue += 1000;
+    SpinnerMultiballDisplayTime = CurrentTime;
+    return;
+  }
+
   if (PlayerLockStatus[CurrentPlayer] & LOCK_2_ENGAGED) {
     LastSpinnerHit = CurrentTime;
     TotalSpins[CurrentPlayer] += 1;
@@ -4148,9 +4198,9 @@ void HandleSpinnerMultiball() {
       LastSpinnerHit = 0;
       TotalSpins[CurrentPlayer] = 0;
       SpinnerMultiballDoubleJackpotReady = false;
-      if (SpinnerMaxGoal[CurrentPlayer]<226) SpinnerMaxGoal[CurrentPlayer] += 25; 
+      if (SpinnerMaxGoal[CurrentPlayer]<226) SpinnerMaxGoal[CurrentPlayer] += 25;
       QueueNotification(SOUND_EFFECT_VP_SPINNER_MULTIBALL_START, 10);
-      
+
       IncreasePlayfieldMultiplier(15000);
       IncreasePlayfieldMultiplier(15000);
       ReleaseLockedBall(1);
@@ -4159,15 +4209,21 @@ void HandleSpinnerMultiball() {
       StandupHits[CurrentPlayer] &= ~STANDUPS_FOR_LOCK_2;
 
       SpinnerMultiballRunning = true;
+
+      SpinnerMultiballJackpotValue = SPINNER_MULTIBALL_JACKPOT_VALUE;
+      SpinnerMultiballJackpotMultiplier = 1;
+      SpinnerMultiballDisplayTime = CurrentTime;
+
       if (MultiballBallSave) {
         BallSaveEndTime = CurrentTime + ((unsigned long)BallSaveNumSeconds)*1000;
       }
       SpinnerMultiballJackpotReady = true;
       PlayBackgroundSong(SOUND_EFFECT_BACKGROUND_MULTIBALL);
     }
-    
   }
 }
+
+
 
 
 void HandleLoopMultiball() {
@@ -4506,7 +4562,6 @@ void HandleGamePlaySwitches(byte switchHit) {
         HandleLoopMultiball();
         HandleLoopSpinnerAlternation(SW_LOOP);
         if (LoopMultiballRunning) LoopMultiballDoubleJackpotReady = true;
-        if (SpinnerMultiballRunning) SpinnerMultiballDoubleJackpotReady = true;
         if (StormMultiballRunning && StormMultiballMegaJackpotReady) {
           if (Saucer1ScheduledEject && Saucer2ScheduledEject) {
             StormMultiballMegaJackpotReady = false;
@@ -4531,7 +4586,6 @@ void HandleGamePlaySwitches(byte switchHit) {
           PlaySoundEffect(SOUND_EFFECT_LOOP);
         }
       }
-
       LastSwitchHitTime = CurrentTime;
       if (BallFirstSwitchHitTime == 0) BallFirstSwitchHitTime = CurrentTime;
       break;
@@ -4541,11 +4595,7 @@ void HandleGamePlaySwitches(byte switchHit) {
       HandleLoopSpinnerAlternation(SW_SPINNER);
       if (LastLeftInlane) AwardCombo(COMBO_LEFT_TO_SPINNER);
       if (SpinnerMultiballRunning) {
-        if (Saucer2ScheduledEject==0) {
-          CurrentScores[CurrentPlayer] += 5000 * PlayfieldMultiplier;
-        } else {
-          CurrentScores[CurrentPlayer] += 10000 * PlayfieldMultiplier;
-        }
+        CurrentScores[CurrentPlayer] += 250 * PlayfieldMultiplier;
         PlaySoundEffect(SOUND_EFFECT_SPINNER_MAX);
       } else if (SpinnerFrenzyEndTime) {
         CurrentScores[CurrentPlayer] += 2500 * PlayfieldMultiplier;
@@ -4589,6 +4639,7 @@ void HandleGamePlaySwitches(byte switchHit) {
       LastSwitchHitTime = CurrentTime;
       if (BallFirstSwitchHitTime == 0) BallFirstSwitchHitTime = CurrentTime;
       break;
+
 
     case SW_LEFT_INLANE_BOTTOM:
       if (LastRightInlane) {
