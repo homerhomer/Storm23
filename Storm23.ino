@@ -442,7 +442,6 @@ unsigned int StandupHits[4];
 
 unsigned long LoopMultiballCountChangedTime;
 unsigned long BonusXAnimationStart;
-unsigned long LastSpinnerHit;
 
 unsigned long PlayfieldMultiplierExpiration;
 unsigned long BallSearchNextSolenoidTime;
@@ -2822,7 +2821,6 @@ int InitNewBall(bool curStateChanged) {
     ScoreAdditionAnimation = 0;
     ScoreAdditionAnimationStartTime = 0;
     BonusXAnimationStart = 0;
-    LastSpinnerHit = 0;
     LoopSpinnerAlternation = 0;
     LoopSpinnerLastAlternationTime = 0;
     SpinnerLitEndTime = 0;
@@ -3482,16 +3480,8 @@ int ManageGameMode() {
     }
     if (ScoreAdditionAnimationStartTime) ShowPlayerScores(CurrentPlayer, false, false);
     else ShowPlayerScores(0xFF, false, false);
-  } else if (LastSpinnerHit != 0 && TotalSpins[CurrentPlayer]<SpinnerMaxGoal[CurrentPlayer]) {
-    OverrideScoreDisplay(CurrentPlayer, SpinnerMaxGoal[CurrentPlayer]-TotalSpins[CurrentPlayer], DISPLAY_OVERRIDE_ANIMATION_NONE);
-    if (CurrentTime>(LastSpinnerHit+3000)) {
-      LastSpinnerHit = 0;
-      ShowPlayerScores(0xFF, false, false);
-    } else {
-      ShowPlayerScores(CurrentPlayer, false, false);
-    }
   } else if (SpinnerMultiballRunning && SpinnerMultiballDisplayTime != 0) {
-OverrideScoreDisplay(CurrentPlayer, SpinnerMultiballJackpotValue * PlayfieldMultiplier, DISPLAY_OVERRIDE_ANIMATION_NONE);
+    OverrideScoreDisplay(CurrentPlayer, SpinnerMultiballJackpotValue * PlayfieldMultiplier, DISPLAY_OVERRIDE_ANIMATION_NONE);
     if (CurrentTime > (SpinnerMultiballDisplayTime + 2500)) {
       SpinnerMultiballDisplayTime = 0;
       ShowPlayerScores(0xFF, false, false);
@@ -3864,7 +3854,8 @@ void HandleSaucerDownSwitch(byte switchIndex) {
       if (switchIndex == 0 && UpperLockSwitchState[1]) numBallsInSaucers += 1;
       if (switchIndex == 1 && UpperLockSwitchState[0]) numBallsInSaucers += 1;
 
-      unsigned long award = SPINNER_MULTIBALL_JACKPOT_VALUE * PlayfieldMultiplier;
+      if (SpinnerMultiballJackpotValue == 0) SpinnerMultiballJackpotValue = SPINNER_MULTIBALL_JACKPOT_VALUE;
+      unsigned long award = SpinnerMultiballJackpotValue * PlayfieldMultiplier;
       FeaturesCompleted[CurrentPlayer] |= FEATURE_JACKPOT_AWARDED;
 
       if (numBallsInSaucers == 2) {
@@ -4190,29 +4181,50 @@ boolean HandleDropTarget(byte bankNum, byte switchHit) {
 void HandleSpinnerMultiball() {
   if (SpinnerMultiballRunning) {
     TotalSpins[CurrentPlayer] += 1;
+
+    // Ensure base value is initialized if 0
+    if (SpinnerMultiballJackpotValue == 0) {
+      SpinnerMultiballJackpotValue = SPINNER_MULTIBALL_JACKPOT_VALUE;
+    }
+
     if ((TotalSpins[CurrentPlayer] % 15) == 0) {
       SpinnerMultiballJackpotReady = true;
+      SpinsLastSetTime = 0; // Clear spin countdown once Jackpot is lit
+
       if (PlayfieldMultiplier < 4) {
         PlayfieldMultiplier += 1;
         PlaySoundEffect(SOUND_EFFECT_PLAYFIELD_X_INCREASED);
       } else {
+        // Already at 4x max: boost the base Jackpot value by 10,000 per 15-spin cycle
+        SpinnerMultiballJackpotValue += 10000;
         PlaySoundEffect(SOUND_EFFECT_SPINNER_MAX);
+      }
+    } else {
+      // Once at 4x max, keep boosting the Jackpot value on every spin
+      if (PlayfieldMultiplier >= 4) {
+        SpinnerMultiballJackpotValue += 500;
+      }
+
+      // Show remaining spins on the playfield display until the Jackpot is lit
+      if (!SpinnerMultiballJackpotReady) {
+        byte spinsToJackpot = 15 - (TotalSpins[CurrentPlayer] % 15);
+        ShowSpinsInDisplay(spinsToJackpot);
       }
     }
     return;
   }
 
   if (PlayerLockStatus[CurrentPlayer] & LOCK_2_ENGAGED) {
-    LastSpinnerHit = CurrentTime;
     TotalSpins[CurrentPlayer] += 1;
     ShowSpinsInDisplay(SpinnerMaxGoal[CurrentPlayer] - TotalSpins[CurrentPlayer]);
 
-    if (TotalSpins[CurrentPlayer]==SpinnerMaxGoal[CurrentPlayer]) {
+    if (TotalSpins[CurrentPlayer] == SpinnerMaxGoal[CurrentPlayer]) {
       FeaturesCompleted[CurrentPlayer] |= FEATURE_SPINNER_MULTIBALL;
-      LastSpinnerHit = 0;
+      SpinsLastSetTime = 0; // Clear spin countdown immediately when multiball starts
       TotalSpins[CurrentPlayer] = 0;
+      SpinnerMultiballJackpotValue = SPINNER_MULTIBALL_JACKPOT_VALUE;
       SpinnerMultiballDoubleJackpotReady = false;
-      if (SpinnerMaxGoal[CurrentPlayer]<226) SpinnerMaxGoal[CurrentPlayer] += 25;
+      if (SpinnerMaxGoal[CurrentPlayer] < 226) SpinnerMaxGoal[CurrentPlayer] += 25;
       QueueNotification(SOUND_EFFECT_VP_SPINNER_MULTIBALL_START, 10);
 
       // Keep current PlayfieldMultiplier and add 30 seconds to the frozen timer (just like Loop Multiball)
@@ -4229,7 +4241,7 @@ void HandleSpinnerMultiball() {
       SpinnerMultiballRunning = true;
 
       if (MultiballBallSave) {
-        BallSaveEndTime = CurrentTime + ((unsigned long)BallSaveNumSeconds)*1000;
+        BallSaveEndTime = CurrentTime + ((unsigned long)BallSaveNumSeconds) * 1000;
       }
       SpinnerMultiballJackpotReady = false;
       PlayBackgroundSong(SOUND_EFFECT_BACKGROUND_MULTIBALL);
