@@ -408,6 +408,7 @@ unsigned long FeaturesCompleted[4];
 boolean IdleModeEnabled = true;
 boolean OutlaneSpecialLit[4];
 boolean ExtraBallLit[4];
+boolean ExtraBallFeatureAwarded[4];
 byte ExtraBallBank[4];
 boolean DropTargetHurryLamp[3];
 boolean LoopMultiballRunning;
@@ -1609,6 +1610,7 @@ void AwardSpecial() {
 boolean AwardExtraBall() {
   if (ExtraBallCollected) return false;
   ExtraBallCollected = true;
+  ExtraBallLit[CurrentPlayer] = false; // Turns off any lit EB target if score EB is won first
   if (TournamentScoring) {
     CurrentScores[CurrentPlayer] += ExtraBallValue * PlayfieldMultiplier;
   } else {
@@ -2675,6 +2677,7 @@ int InitGamePlay(boolean curStateChanged) {
     // Reset displays & game state variables
     for (int count = 0; count < 4; count++) {
       // Initialize game-specific variables
+      ExtraBallFeatureAwarded[count] = false;
       ExtraBallLit[count] = false;
       ExtraBallBank[count] = 0;
       Bonus[count] = 0;
@@ -4058,6 +4061,7 @@ boolean HandleDropTarget(byte bankNum, byte switchHit) {
           PlaySoundEffect(SOUND_EFFECT_DROP_TARGET_STAGE_COMPLETE);
         } else {
           FeaturesCompleted[CurrentPlayer] |= FEATURE_DROP_TARGET_FRENZY;
+          CheckFeatureExtraBall();
           DropTargetStage[CurrentPlayer] = 0;
           DropTargetMode[CurrentPlayer] = DROP_TARGETS_FRENZY;
           IncreasePlayfieldMultiplier(DROP_TARGET_FRENZY_TIME);
@@ -4220,6 +4224,7 @@ void HandleSpinnerMultiball() {
 
     if (TotalSpins[CurrentPlayer] == SpinnerMaxGoal[CurrentPlayer]) {
       FeaturesCompleted[CurrentPlayer] |= FEATURE_SPINNER_MULTIBALL;
+      CheckFeatureExtraBall();
       SpinsLastSetTime = 0; // Clear spin countdown immediately when multiball starts
       TotalSpins[CurrentPlayer] = 0;
       SpinnerMultiballJackpotValue = SPINNER_MULTIBALL_JACKPOT_VALUE;
@@ -4258,6 +4263,7 @@ void HandleLoopMultiball() {
 
     if (LoopMultiballCounter==LoopMulitballGoal[CurrentPlayer]) {
       FeaturesCompleted[CurrentPlayer] |= FEATURE_LOOP_MULTIBALL;
+      CheckFeatureExtraBall();
       LoopMulitballGoal[CurrentPlayer] += 1;
       if (LoopMulitballGoal[CurrentPlayer]>9) LoopMulitballGoal[CurrentPlayer] = 9;
 
@@ -4315,6 +4321,7 @@ void HandleLoopSpinnerAlternation(byte switchHit) {
 
   if (LoopSpinnerAlternation==numAlternationsNeeded) {
     FeaturesCompleted[CurrentPlayer] |= FEATURE_SPINNER_FRENZY;
+    CheckFeatureExtraBall();
     LoopSpinnerAlternation = 0;
     QueueNotification(SOUND_EFFECT_VP_SPINNER_FRENZY, 10);
     if (!LoopMultiballRunning && !SpinnerMultiballRunning && !StormMultiballRunning && !JailBreakMultiballRunning) {
@@ -4463,6 +4470,7 @@ void HandleStandupTarget(byte switchHit) {
     // If we hit a lit target w/storm ready, start storm
     if (StormMultiballReady[CurrentPlayer]) {
       FeaturesCompleted[CurrentPlayer] |= FEATURE_STORM_MULTIBALL;
+      CheckFeatureExtraBall();
       QueueNotification(SOUND_EFFECT_VP_STORM_MULTIBALL_START, 10);
 
       IncreasePlayfieldMultiplier(15000);
@@ -4715,6 +4723,25 @@ void HandleGamePlaySwitches(byte switchHit) {
 
 }
 
+#define ELIGIBLE_EB_FEATURES (FEATURE_DROP_TARGET_FRENZY | FEATURE_SPINNER_FRENZY | FEATURE_LOOP_MULTIBALL | FEATURE_SPINNER_MULTIBALL | FEATURE_STORM_MULTIBALL)
+
+
+void CheckFeatureExtraBall() {
+  if (TournamentScoring || ExtraBallCollected || ExtraBallLit[CurrentPlayer] || ExtraBallFeatureAwarded[CurrentPlayer]) {
+    return;
+  }
+
+  byte completedCount = CountBits(FeaturesCompleted[CurrentPlayer] & ELIGIBLE_EB_FEATURES);
+  if (completedCount >= 2) {
+    ExtraBallFeatureAwarded[CurrentPlayer] = true;
+    ExtraBallLit[CurrentPlayer] = true;
+    ExtraBallBank[CurrentPlayer] = 0;
+    QueueNotification(SOUND_EFFECT_VP_EXTRA_BALL_LIT, 8);
+  }
+}
+
+
+
 
 int RunGamePlayMode(int curState, boolean curStateChanged) {
   int returnState = curState;
@@ -4814,13 +4841,6 @@ int RunGamePlayMode(int curState, boolean curStateChanged) {
     LastTimeScoreChanged = CurrentTime;
 
     if (!TournamentScoring) {
-      if (returnState == MACHINE_STATE_NORMAL_GAMEPLAY && ExtraBallValue != 0 && !ExtraBallCollected && !ExtraBallLit[CurrentPlayer] &&
-        scoreAtTop < ExtraBallValue && CurrentScores[CurrentPlayer] >= ExtraBallValue) {
-        ExtraBallLit[CurrentPlayer] = true;
-      ExtraBallBank[CurrentPlayer] = 0;
-      QueueNotification(SOUND_EFFECT_VP_EXTRA_BALL_LIT, 8);
-        }
-
         for (int awardCount = 0; awardCount < 3; awardCount++) {
           if (AwardScores[awardCount] != 0 && scoreAtTop < AwardScores[awardCount] && CurrentScores[CurrentPlayer] >= AwardScores[awardCount]) {
             // Player has just passed an award score, so we need to award it
