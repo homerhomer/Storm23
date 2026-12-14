@@ -3482,6 +3482,13 @@ int ManageGameMode() {
 
           // Serve the third ball from the trough if available
           StormAddABallServed = AddABall(false, MultiballBallSave != 0);
+
+          // Immediately treat the new ball as untouched so an instant drain re-serves it
+          if (StormAddABallServed) {
+            BallFirstSwitchHitTime = 0;
+            NumberOfBallsLocked = 2;
+            NumberOfBallsInPlay = 1;
+          }
         }
         specialAnimationRunning = true;
         ShowLampAnimation(0, 20, (CurrentTime-GameModeStartTime), 20, false, false);
@@ -3489,13 +3496,9 @@ int ManageGameMode() {
         if (GameModeStage==0 && CurrentTime>(GameModeStartTime+3000)) {
           GameModeStage = 1;
           BallFirstSwitchHitTime = 0;
-          NumberOfBallsLocked = 0;
-          // Reconcile BIP strictly against trough + saucer balls
-          byte ballsInTrough = CountBallsInTrough();
-          NumberOfBallsInPlay = (TotalBallsLoaded > ballsInTrough) ? (TotalBallsLoaded - ballsInTrough) : 1;
           if (DEBUG_MESSAGES) {
             char buf[128];
-            sprintf(buf, "addaball ML=%d, BL=%d, BIP=%d, T=%d, PL=%d\n", MachineLocks, NumberOfBallsLocked, NumberOfBallsInPlay, ballsInTrough, PlayerLockStatus[CurrentPlayer]);
+            sprintf(buf, "addaball ML=%d, BL=%d, BIP=%d, T=%d, PL=%d\n", MachineLocks, NumberOfBallsLocked, NumberOfBallsInPlay, CountBallsInTrough(), PlayerLockStatus[CurrentPlayer]);
             Serial.write(buf);
           }
         }
@@ -3516,6 +3519,7 @@ int ManageGameMode() {
           SetGameMode(GAME_MODE_UNSTRUCTURED_PLAY);
         }
         break;
+
 
   }
   if ( !specialAnimationRunning && NumTiltWarnings <= MaxTiltWarnings ) {
@@ -3984,22 +3988,23 @@ void HandleSaucerDownSwitch(byte switchIndex) {
 
 
     } else if (SpinnerMultiballRunning && NumberOfBallsInPlay > 1 &&
-               (SpinnerMultiballJackpotReady ||
-                (switchIndex == 0 && Saucer2ScheduledEject != 0) ||
-                (switchIndex == 1 && Saucer1ScheduledEject != 0))) {
+      (SpinnerMultiballJackpotReady ||
+      (switchIndex == 0 && Saucer2ScheduledEject != 0) ||
+      (switchIndex == 1 && Saucer1ScheduledEject != 0))) {
 
       boolean secondSaucerHitDuringHold =
-          ((switchIndex == 0 && Saucer2ScheduledEject != 0) ||
-           (switchIndex == 1 && Saucer1ScheduledEject != 0));
+      ((switchIndex == 0 && Saucer2ScheduledEject != 0) ||
+      (switchIndex == 1 && Saucer1ScheduledEject != 0));
 
-      SpinnerMultiballJackpotReady = false;
+    SpinnerMultiballJackpotReady = false;
 
-      if (SpinnerMultiballJackpotValue == 0) SpinnerMultiballJackpotValue = SPINNER_MULTIBALL_JACKPOT_VALUE;
-      unsigned long award = SpinnerMultiballJackpotValue * PlayfieldMultiplier;
+    if (SpinnerMultiballJackpotValue == 0) SpinnerMultiballJackpotValue = SPINNER_MULTIBALL_JACKPOT_VALUE;
+    unsigned long award = SpinnerMultiballJackpotValue * PlayfieldMultiplier;
       FeaturesCompleted[CurrentPlayer] |= FEATURE_JACKPOT_AWARDED;
 
       if (secondSaucerHitDuringHold) {
         // Second ball landed in the other saucer while first was holding: upgrade to Double Jackpot
+        award *= 2;
         QueueNotification(SOUND_EFFECT_VP_DOUBLE_JACKPOT, 10);
         Saucer1ScheduledEject = CurrentTime;
         Saucer2ScheduledEject = CurrentTime;
@@ -4011,15 +4016,16 @@ void HandleSaucerDownSwitch(byte switchIndex) {
       }
 
       StartScoreAnimation(award);
+      SpinnerMultiballDisplayTime = CurrentTime;
 
-      // Reset jackpot value back to base once both saucers eject or on single hit
+      // Reset jackpot value back to base once both saucers eject
       if (secondSaucerHitDuringHold) {
         SpinnerMultiballJackpotValue = SPINNER_MULTIBALL_JACKPOT_VALUE;
         SpinnerMultiballJackpotMultiplier = 1;
       }
-      SpinnerMultiballDisplayTime = CurrentTime;
 
-    } else {
+      } else {
+
 
 
       CurrentScores[CurrentPlayer] += PlayfieldMultiplier * 1000;
@@ -4581,14 +4587,27 @@ void SpotStandupTarget(byte targetBank) {
 
 
 void HandleStandupTarget(byte switchHit) {
+  byte targetIndex = 255;
+  switch (switchHit) {
+    case SW_TARGET_1: targetIndex = 0; break;
+    case SW_TARGET_2: targetIndex = 1; break;
+    case SW_TARGET_3: targetIndex = 2; break;
+    case SW_TARGET_4: targetIndex = 3; break;
+    case SW_TARGET_5: targetIndex = 4; break;
+    case SW_TARGET_6: targetIndex = 5; break;
+    case SW_TARGET_7: targetIndex = 6; break;
+    case SW_TARGET_8: targetIndex = 7; break;
+    case SW_TARGET_9: targetIndex = 8; break;
+    default: return;
+  }
+
   unsigned short startingHits = StandupHits[CurrentPlayer];
-  byte targetIndex = SW_TARGET_1 - switchHit;
-  if (switchHit==SW_TARGET_9) targetIndex = 8;
   unsigned int targetBit = STANDUP_1 << targetIndex;
 
   unsigned long targetAlreadyFlashingMultiplier = (StandupFlashEndTime[targetIndex]) ? 2 : 1;
 
   StandupFlashEndTime[targetIndex] = CurrentTime + 2000;
+
 
   if (GameMode==GAME_MODE_SKILL_SHOT) {
     if (SkillShotTarget==targetIndex) {
