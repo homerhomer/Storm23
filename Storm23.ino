@@ -169,6 +169,7 @@ byte SelfTestStateToCalloutMap[] = {
 #define SOUND_EFFECT_BONUS_X_LIT                        41
 #define SOUND_EFFECT_BONUS_X_INCREASED                  42
 #define SOUND_EFFECT_PLAYFIELD_X_INCREASED              43
+#define SOUND_EFFECT_OUTLANE                            44
 
 #define SOUND_EFFECT_COIN_DROP_1                        100
 #define SOUND_EFFECT_COIN_DROP_2                        101
@@ -322,6 +323,8 @@ boolean SamePlayerShootsAgain = false;
 boolean ExtraBallCollected = false;
 boolean SpecialCollected = false;
 boolean TimersPaused = true;
+boolean CountdownBonusHurryUp = false;
+
 
 unsigned long CurrentScores[4];
 unsigned long BallFirstSwitchHitTime = 0;
@@ -373,6 +376,7 @@ byte SpinsUntilMultiball = 75;
 
 #define NUM_BALL_SEARCH_SOLENOIDS   4
 byte BallSearchSolenoidToTry;
+byte BallSearchCyclesCompleted = 0;
 byte BallSearchSols[NUM_BALL_SEARCH_SOLENOIDS] = {SOL_LEFT_SLING_TOP, SOL_RIGHT_SLING_TOP, SOL_LEFT_SLING, SOL_RIGHT_SLING};
 #define BALL_SEARCH_POP_INDEX 0
 #define BALL_SEARCH_LEFT_SLING_INDEX  1
@@ -405,7 +409,7 @@ unsigned long FeaturesCompleted[4];
 #define FEATURE_JACKPOT_AWARDED       0x40
 
 
-boolean IdleModeEnabled = true;
+boolean IdleModeEnabled = false;
 boolean OutlaneSpecialLit[4];
 boolean ExtraBallLit[4];
 boolean ExtraBallFeatureAwarded[4];
@@ -787,6 +791,8 @@ void ShowPlayfieldMultiplierLamps() {
 // Upper right (5) standups are 3, 4, 5, 6, 7
 // lower right standups are 8 & 9
 
+byte StormLampAnimIndex = 0;
+
 void ShowStandupLamps() {
 
   if (GameMode==GAME_MODE_SKILL_SHOT) {
@@ -794,20 +800,16 @@ void ShowStandupLamps() {
     if (targetNum>4) targetNum = 8 - targetNum;
     SkillShotTarget = targetNum + 2;
 
-    byte targetBit = STANDUP_3;
     for (byte count=0; count<5; count++) {
       RPU_SetLampState(LAMP_TARGET_3+count, count==targetNum);
-      targetBit *= 2;
     }
     RPU_SetLampState(LAMP_TARGET_1, 0);
     RPU_SetLampState(LAMP_TARGET_2, 0);
     RPU_SetLampState(LAMP_TARGET_8, 0);
     RPU_SetLampState(LAMP_TARGET_9, 0);
   } else if (StormMultiballReady[CurrentPlayer]) {
-    unsigned int targetBit = STANDUP_1;
     for (byte count=0; count<9; count++) {
-      RPU_SetLampState(LAMP_TARGET_1+count, (targetBit & StandupHits[CurrentPlayer])?true:false);
-      targetBit *= 2;
+      RPU_SetLampState(LAMP_TARGET_1+count, count==StormLampAnimIndex);
     }
   } else {
     unsigned int targetBit = STANDUP_1;
@@ -818,6 +820,7 @@ void ShowStandupLamps() {
   }
 
 }
+
 
 
 void ShowLaneAndRolloverLamps() {
@@ -1112,6 +1115,13 @@ void UpdatePlayfieldDisplay() {
       STORM23_SetPlayfieldDisplay(LastSpinsValueShown, displayPhase, false, false);
     }
     LastBonusValueShown = 0;
+  } else if (SpinnerMultiballRunning && SpinnerMultiballJackpotReady) {
+    byte displayPhase = (CurrentTime / 125) % 2;
+    unsigned long jpValue = (SpinnerMultiballJackpotValue == 0) ? SPINNER_MULTIBALL_JACKPOT_VALUE : SpinnerMultiballJackpotValue;
+    unsigned long jpThousands = (jpValue * PlayfieldMultiplier) / 1000;
+    if (jpThousands > 99) jpThousands = 99;
+    STORM23_SetPlayfieldDisplay((int)jpThousands, displayPhase, false, true);
+    LastBonusValueShown = 0;
   } else if (BonusLastSetTime) {
     if (CurrentTime>(BonusLastSetTime+2000)) {
       BonusLastSetTime = 0;
@@ -1147,7 +1157,7 @@ void UpdatePlayfieldDisplay() {
           }
         }
       }
-      
+
     }
     LastBonusValueShown = 0;
   } else {
@@ -1157,6 +1167,7 @@ void UpdatePlayfieldDisplay() {
     }
   }
 }
+
 
 
 unsigned long LastTimeScoreChanged = 0;
@@ -1492,20 +1503,20 @@ void StartScoreAnimation(unsigned long scoreToAnimate, boolean playTick = true) 
 //  Machine State Helper functions
 //
 ////////////////////////////////////////////////////////////////////////////
+
+byte PendingPlayerCallouts = 0;
+
 boolean AddPlayer(boolean resetNumPlayers = false) {
 
   if (Credits < 1 && !FreePlayMode) return false;
-  if (resetNumPlayers) CurrentNumPlayers = 0;
+  if (resetNumPlayers) {
+    CurrentNumPlayers = 0;
+    PendingPlayerCallouts = 0;
+  }
   if (CurrentNumPlayers >= 4) return false;
 
   CurrentNumPlayers += 1;
   RPU_SetDisplay(CurrentNumPlayers - 1, 0, true, 2);
-//  RPU_SetDisplayBlank(CurrentNumPlayers - 1, 0x30);
-
-//  RPU_SetLampState(LAMP_HEAD_1_PLAYER, CurrentNumPlayers==1, 0, 500);
-//  RPU_SetLampState(LAMP_HEAD_2_PLAYERS, CurrentNumPlayers==2, 0, 500);
-//  RPU_SetLampState(LAMP_HEAD_3_PLAYERS, CurrentNumPlayers==3, 0, 500);
-//  RPU_SetLampState(LAMP_HEAD_4_PLAYERS, CurrentNumPlayers==4, 0, 500);
 
   if (!FreePlayMode) {
     Credits -= 1;
@@ -1513,13 +1524,23 @@ boolean AddPlayer(boolean resetNumPlayers = false) {
     STORM23_SetDisplayCredits(Credits, !FreePlayMode);
     RPU_SetCoinLockout(false);
   }
-  if (CurrentNumPlayers==1) Audio.StopAllAudio();
-  QueueNotification(SOUND_EFFECT_VP_ADD_PLAYER_1 + (CurrentNumPlayers - 1), 10);
+  if (CurrentNumPlayers == 1) {
+    Audio.StopAllAudio();
+    ClearCalloutQueue();
+    PendingPlayerCallouts |= (1 << (CurrentNumPlayers - 1));
+  } else if (MachineState == MACHINE_STATE_INIT_GAMEPLAY) {
+    PendingPlayerCallouts |= (1 << (CurrentNumPlayers - 1));
+  } else {
+    QueueNotification(SOUND_EFFECT_VP_ADD_PLAYER_1 + (CurrentNumPlayers - 1), 10);
+  }
 
   RPU_WriteULToEEProm(RPU_TOTAL_PLAYS_EEPROM_START_BYTE, RPU_ReadULFromEEProm(RPU_TOTAL_PLAYS_EEPROM_START_BYTE) + 1);
 
   return true;
 }
+
+
+
 
 
 unsigned short ChuteAuditByte[] = {RPU_CHUTE_1_COINS_START_BYTE, RPU_CHUTE_2_COINS_START_BYTE, RPU_CHUTE_3_COINS_START_BYTE};
@@ -1575,20 +1596,20 @@ boolean AddCoin(byte chuteNum) {
   ChuteCoinsInProgress[chuteNumToUse] += 1;
 
   if (ChuteCoinsInProgress[chuteNumToUse]==cpcCoins) {
-    if (cpcCredits>cpcCoins) AddCredit(cpcCredits - (coinProgressBefore));
-    else AddCredit(cpcCredits);
+    if (cpcCredits>cpcCoins) AddCredit(true, cpcCredits - coinProgressBefore);
+    else AddCredit(true, cpcCredits);
     ChuteCoinsInProgress[chuteNumToUse] = 0;
     creditAdded = true;
   } else {
     if (cpcCredits>cpcCoins) {
-      AddCredit(1);
+      AddCredit(true, 1);
       creditAdded = true;
-    } else {
     }
   }
 
   return creditAdded;
 }
+
 
 
 void AddSpecialCredit() {
@@ -1642,10 +1663,14 @@ void StartJailBreakMultiball(byte switchIndex) {
   IncreasePlayfieldMultiplier(60000);
   JailBreakMultiballRunning = true;
 
+  if (GameMode == GAME_MODE_LOCK_SEQUENCE_1 || GameMode == GAME_MODE_LOCK_SEQUENCE_2) {
+    SetGameMode(GAME_MODE_UNSTRUCTURED_PLAY);
+  }
+
   // Clear the broken lock from the machine and player state
   MachineLocks &= ~(LOCK_1_ENGAGED << switchIndex);
   PlayerLockStatus[CurrentPlayer] &= ~(LOCK_1_ENGAGED << switchIndex);
-  if (NumberOfBallsLocked > 0) NumberOfBallsLocked -= 1;
+  NumberOfBallsLocked = CountBits(MachineLocks & LOCKS_ENGAGED_MASK);
   NumberOfBallsInPlay += 1;
 
   PlayBackgroundSong(SOUND_EFFECT_BACKGROUND_MULTIBALL);
@@ -1654,7 +1679,6 @@ void StartJailBreakMultiball(byte switchIndex) {
   StandupHits[CurrentPlayer] = STANDUPS_ALL;
   UpdateLocksBasedOnStandups(startingHits);
 }
-
 
 
 unsigned long UpperLockSwitchDownTime[2] = {0, 0};
@@ -1926,7 +1950,10 @@ int RunSelfTest(int curState, boolean curStateChanged) {
       STORM23_SetDisplayBallInPlay(MACHINE_STATE_TEST_SOUNDS-curState);
     } else if (curState!=MACHINE_STATE_TEST_DISPLAYS) {
       STORM23_SetDisplayCredits(0 - curState, true);
-      STORM23_SetDisplayBallInPlay(0, false);      
+      STORM23_SetDisplayBallInPlay(0, false);
+    } else {
+      // Unmask all digits on Display 4 (Credits, Playfield, Ball in Play)
+      RPU_SetDisplayBlank(4, RPU_OS_ALL_DIGITS_MASK);
     }
     
     if (chuteNum!=0xFF) {
@@ -2256,13 +2283,71 @@ void PlaySoundEffect(unsigned int soundEffectNum) {
   Audio.PlaySound(soundEffectNum, AUDIO_PLAY_TYPE_WAV_TRIGGER);
 
 }
+#define CALLOUT_QUEUE_SIZE 8
+#define CALLOUT_MIN_GAP_MS 2200
 
+struct PendingCallout {
+  unsigned int soundNum;
+  byte priority;
+};
+
+PendingCallout CalloutQueue[CALLOUT_QUEUE_SIZE];
+byte CalloutQueueHead = 0;
+byte CalloutQueueCount = 0;
+unsigned long NextCalloutAllowedTime = 0;
+
+unsigned long GetCalloutDurationMs(unsigned int soundEffectNum) {
+  switch (soundEffectNum) {
+    case SOUND_EFFECT_VP_COMBO_1:
+    case SOUND_EFFECT_VP_COMBO_2:
+    case SOUND_EFFECT_VP_COMBO_3:
+    case SOUND_EFFECT_VP_COMBO_4:
+    case SOUND_EFFECT_VP_COMBO_5:
+    case SOUND_EFFECT_VP_COMBO_6:
+    case SOUND_EFFECT_VP_COMBO_7:
+    case SOUND_EFFECT_VP_COMBO_8:
+      return 1200;
+    case SOUND_EFFECT_VP_LOOP_MULTIBALL_START:
+    case SOUND_EFFECT_VP_SPINNER_MULTIBALL_START:
+    case SOUND_EFFECT_VP_STORM_MULTIBALL_START:
+      return 2600;
+    default:
+      return CALLOUT_MIN_GAP_MS;
+  }
+}
+
+void ClearCalloutQueue() {
+  CalloutQueueHead = 0;
+  CalloutQueueCount = 0;
+  NextCalloutAllowedTime = 0;
+}
 
 void QueueNotification(unsigned int soundEffectNum, byte priority) {
   if (CalloutsVolume==0) return;
-  if (SoundSelector<3 || SoundSelector==4 || SoundSelector==7 || SoundSelector==9) return; 
+  if (SoundSelector<3 || SoundSelector==4 || SoundSelector==7 || SoundSelector==9) return;
 
-  Audio.QueuePrioritizedNotification(soundEffectNum, 0, priority, CurrentTime);
+  if (CalloutQueueCount == 0 && CurrentTime >= NextCalloutAllowedTime) {
+    Audio.QueuePrioritizedNotification(soundEffectNum, 0, priority, CurrentTime);
+    NextCalloutAllowedTime = CurrentTime + GetCalloutDurationMs(soundEffectNum);
+    return;
+  }
+
+  if (CalloutQueueCount >= CALLOUT_QUEUE_SIZE) return;
+  byte tail = (CalloutQueueHead + CalloutQueueCount) % CALLOUT_QUEUE_SIZE;
+  CalloutQueue[tail].soundNum = soundEffectNum;
+  CalloutQueue[tail].priority = priority;
+  CalloutQueueCount += 1;
+}
+
+void UpdateCalloutQueue() {
+  if (CalloutQueueCount == 0 || CurrentTime < NextCalloutAllowedTime) return;
+
+  PendingCallout next = CalloutQueue[CalloutQueueHead];
+  CalloutQueueHead = (CalloutQueueHead + 1) % CALLOUT_QUEUE_SIZE;
+  CalloutQueueCount -= 1;
+
+  Audio.QueuePrioritizedNotification(next.soundNum, 0, next.priority, CurrentTime);
+  NextCalloutAllowedTime = CurrentTime + GetCalloutDurationMs(next.soundNum);
 }
 
 
@@ -2663,17 +2748,17 @@ unsigned long GameStartNotificationTime = 0;
 boolean WaitForBallToReachOuthole = false;
 unsigned long UpperBallEjectTime = 0;
 
+
 int InitGamePlay(boolean curStateChanged) {
 
   if (curStateChanged) {
-    Audio.StopAllAudio();
     RPU_DisableSolenoidStack();
     RPU_TurnOffAllLamps();
     RPU_SetDisableFlippers(true);
     STORM23_SetPlayfieldDisplay(0, false, false, false);
     GameStartNotificationTime = CurrentTime;
-    STORM23_SetDisplayBallInPlay(1);    
-        
+    STORM23_SetDisplayBallInPlay(1);
+
     // Reset displays & game state variables
     for (int count = 0; count < 4; count++) {
       // Initialize game-specific variables
@@ -2694,13 +2779,13 @@ int InitGamePlay(boolean curStateChanged) {
       StandupLevel[count] = 0;
       LoopMulitballGoal[count] = 3;
       SpinnerMaxGoal[count] = SpinsUntilMultiball;
-      HoldoverAwards[count] = 0;  
+      HoldoverAwards[count] = 0;
       BonusXIncreaseAvailable[count] = 0;
       StormMultiballReady[count] = false;
       FeaturesCompleted[count] = 0;
     }
     ShowPlayerScores(0xFF, false, false);
-    
+
   }
 
   if (RPU_ReadSingleSwitchState(SW_SAUCER_1)) {
@@ -2726,9 +2811,9 @@ int InitGamePlay(boolean curStateChanged) {
   NumberOfBallsInPlay = 0;
   UpdateLockStatus();
   STORM23_SetDisplayBallInPlay(1, (CurrentTime/250)%2);
-  
+
   // Should always be zero
-  NumberOfBallsLocked = CountBits(MachineLocks & LOCKS_ENGAGED_MASK);  
+  NumberOfBallsLocked = CountBits(MachineLocks & LOCKS_ENGAGED_MASK);
 
   if (NumberOfBallsLocked) {
     // We need to come back to this function because something is wrong
@@ -2748,7 +2833,7 @@ int InitGamePlay(boolean curStateChanged) {
       GameStartNotificationTime = CurrentTime;
       QueueNotification(SOUND_EFFECT_VP_BALL_MISSING, 10);
     }
-    
+
     return MACHINE_STATE_INIT_GAMEPLAY;
   }
 
@@ -2757,20 +2842,41 @@ int InitGamePlay(boolean curStateChanged) {
     sprintf(buf, "Continuing with %d balls in trough (%d locked, %d in play)\n", CountBallsInTrough(), NumberOfBallsLocked, NumberOfBallsInPlay);
     Serial.write(buf);
   }
-  
-  // The start button has been hit only once to get
-  // us into this mode, so we assume a 1-player game
-  // at the moment
+
+  if (PendingPlayerCallouts) {
+    for (byte count = 0; count < 4; count++) {
+      if (PendingPlayerCallouts & (1 << count)) {
+        QueueNotification(SOUND_EFFECT_VP_ADD_PLAYER_1 + count, 10);
+      }
+    }
+    PendingPlayerCallouts = 0;
+  }
+
   RPU_EnableSolenoidStack();
   RPU_SetCoinLockout((Credits >= MaximumCredits) ? true : false);
 
   SamePlayerShootsAgain = false;
   CurrentBallInPlay = 1;
-  CurrentNumPlayers = 1;
+  if (CurrentNumPlayers == 0) CurrentNumPlayers = 1;
   CurrentPlayer = 0;
 
   return MACHINE_STATE_INIT_NEW_BALL;
 }
+
+
+
+
+// Duration and resolution of the downward "tape-stop" pitch shift on drain
+#define BALL_DRAIN_PITCH_DROP_MS      900      // Total length of the pitch drop in milliseconds
+#define BALL_DRAIN_PITCH_STEP_MS      45       // Interval between serial offset updates (~20 steps total)
+#define BALL_DRAIN_PITCH_MIN_OFFSET   (-16384) // Target WAV Trigger offset (-32767 = 1 octave down)
+
+boolean BallDrainPitchDropActive = false;      // True while ramping music pitch down before bonus countdown
+unsigned long BallDrainPitchDropStart = 0;     // Timestamp (ms) when the pitch drop began
+unsigned long BallDrainPitchLastStep = 0;      // Timestamp (ms) of the most recent offset update
+
+
+
 
 
 int InitNewBall(bool curStateChanged) {
@@ -2778,9 +2884,11 @@ int InitNewBall(bool curStateChanged) {
   // If we're coming into this mode for the first time
   // then we have to do everything to set up the new ball
   if (curStateChanged) {
+    ClearCalloutQueue();
     RPU_TurnOffAllLamps();
     BallFirstSwitchHitTime = 0;
 
+    BallDrainPitchDropActive = false; // Ensure pitch drop is cleared at the start of every ball
 
     RPU_SetDisableFlippers(false);
     RPU_EnableSolenoidStack();
@@ -2842,6 +2950,7 @@ int InitNewBall(bool curStateChanged) {
 
     BallSaveEndTime = 0;
     IdleMode = IDLE_MODE_NONE;
+    BallSearchCyclesCompleted = 0;
 
     LastLeftInlane = 0;
     LastRightInlane = 0;
@@ -2902,105 +3011,32 @@ int InitNewBall(bool curStateChanged) {
 
 
 
-
-
 void AnnounceStatus() {
-  /*
-        if (TicksCountedTowardsStatus > 68000) {
+  if (TicksCountedTowardsStatus > 15000) {
+    if (IdleMode != IDLE_MODE_BALL_SEARCH) {
+      if (BallSearchCyclesCompleted >= 5) return;
+      BallSearchSolenoidToTry = 0;
+      BallSearchNextSolenoidTime = CurrentTime;
+      IdleMode = IDLE_MODE_BALL_SEARCH;
+    }
+    if (CurrentTime >= BallSearchNextSolenoidTime) {
+      BallSearchSolenoidFireTime[BallSearchSolenoidToTry] = CurrentTime;
+      RPU_PushToSolenoidStack(BallSearchSols[BallSearchSolenoidToTry], 10, true);
+      BallSearchSolenoidToTry += 1;
+      if (BallSearchSolenoidToTry >= NUM_BALL_SEARCH_SOLENOIDS) {
+        BallSearchSolenoidToTry = 0;
+        BallSearchCyclesCompleted += 1;
+        if (BallSearchCyclesCompleted >= 5) {
           IdleMode = IDLE_MODE_NONE;
-          TicksCountedTowardsStatus = 0;
-        } else if (TicksCountedTowardsStatus > 59000) {
-          if (IdleMode != IDLE_MODE_BALL_SEARCH) {
-            BallSearchSolenoidToTry = 0;
-            BallSearchNextSolenoidTime = CurrentTime - 1;
-          }
-          if (CurrentTime > BallSearchNextSolenoidTime) {
-            // Fire off a solenoid
-            BallSearchSolenoidFireTime[BallSearchSolenoidToTry] = CurrentTime;
-            RPU_PushToSolenoidStack(BallSearchSols[BallSearchSolenoidToTry], 10);
-            BallSearchSolenoidToTry += 1;
-            if (BallSearchSolenoidToTry >= NUM_BALL_SEARCH_SOLENOIDS) BallSearchSolenoidToTry = 0;
-            BallSearchNextSolenoidTime = CurrentTime + 500;
-          }
-          IdleMode = IDLE_MODE_BALL_SEARCH;
-        } else if (TicksCountedTowardsStatus > 52000) {
-          if (WizardGoals[CurrentPlayer]&WIZARD_GOAL_SHIELD) {
-            TicksCountedTowardsStatus = 59001;
-          } else {
-            if (IdleMode != IDLE_MODE_ADVERTISE_SHIELD) QueueNotification(SOUND_EFFECT_VP_ADVERTISE_SHIELD, 1);
-            IdleMode = IDLE_MODE_ADVERTISE_SHIELD;
-          }
-        } else if (TicksCountedTowardsStatus > 45000) {
-          if (WizardGoals[CurrentPlayer]&WIZARD_GOAL_SPINS) {
-            TicksCountedTowardsStatus = 52001;
-          } else {
-            if (IdleMode != IDLE_MODE_ADVERTISE_SPINS) QueueNotification(SOUND_EFFECT_VP_ADVERTISE_SPINS, 1);
-            IdleMode = IDLE_MODE_ADVERTISE_SPINS;
-          }
-        } else if (TicksCountedTowardsStatus > 38000) {
-          if (WizardGoals[CurrentPlayer]&WIZARD_GOAL_7_NZ) {
-            TicksCountedTowardsStatus = 45001;
-          } else {
-            if (IdleMode != IDLE_MODE_ADVERTISE_NZS) QueueNotification(SOUND_EFFECT_VP_ADVERTISE_NZS, 1);
-            IdleMode = IDLE_MODE_ADVERTISE_NZS;
-            ShowLampAnimation(0, 40, CurrentTime, 11, false, false);
-            specialAnimationRunning = true;
-          }
-        } else if (TicksCountedTowardsStatus > 31000) {
-          if (WizardGoals[CurrentPlayer]&WIZARD_GOAL_POP_BASES) {
-            TicksCountedTowardsStatus = 38001;
-          } else {
-            if (IdleMode != IDLE_MODE_ADVERTISE_BASES) QueueNotification(SOUND_EFFECT_VP_ADVERTISE_BASES, 1);
-            IdleMode = IDLE_MODE_ADVERTISE_BASES;
-          }
-        } else if (TicksCountedTowardsStatus > 24000) {
-          if (WizardGoals[CurrentPlayer]&WIZARD_GOAL_COMBOS) {
-            TicksCountedTowardsStatus = 31001;
-          } else {
-            if (IdleMode != IDLE_MODE_ADVERTISE_COMBOS) {
-              byte countBits = CountBits(CombosAchieved[CurrentPlayer]);
-              if (countBits==0) QueueNotification(SOUND_EFFECT_VP_ADVERTISE_COMBOS, 1);
-              else if (countBits>0) QueueNotification(SOUND_EFFECT_VP_FIVE_COMBOS_LEFT+(countBits-1), 1);
-            }
-            IdleMode = IDLE_MODE_ADVERTISE_COMBOS;
-          }
-        } else if (TicksCountedTowardsStatus > 17000) {
-          if (WizardGoals[CurrentPlayer]&WIZARD_GOAL_INVASION) {
-            TicksCountedTowardsStatus = 24001;
-          } else {
-            if (IdleMode != IDLE_MODE_ADVERTISE_INVASION) QueueNotification(SOUND_EFFECT_VP_ADVERTISE_INVASION, 1);
-            IdleMode = IDLE_MODE_ADVERTISE_INVASION;
-          }
-        } else if (TicksCountedTowardsStatus > 10000) {
-          if (WizardGoals[CurrentPlayer]&WIZARD_GOAL_BATTLE) {
-            TicksCountedTowardsStatus = 17001;
-          } else {
-            if (IdleMode != IDLE_MODE_ADVERTISE_BATTLE) QueueNotification(SOUND_EFFECT_VP_ADVERTISE_BATTLE, 1);
-            IdleMode = IDLE_MODE_ADVERTISE_BATTLE;
-          }
-        } else if (TicksCountedTowardsStatus > 7000) {
-          int goalCount = (int)(CountBits((WizardGoals[CurrentPlayer] & ~UsedWizardGoals[CurrentPlayer]))) + NumCarryWizardGoals[CurrentPlayer];
-          if (GoalsUntilWizard==0) {
-            TicksCountedTowardsStatus = 10001;
-          } else {
-            byte goalsRemaining = GoalsUntilWizard-(goalCount%GoalsUntilWizard);
-            if (goalCount<0) goalsRemaining = (byte)(-1*goalCount);
-            
-            if (IdleMode != IDLE_MODE_ANNOUNCE_GOALS) {
-              QueueNotification(SOUND_EFFECT_VP_ONE_GOAL_FOR_ENEMY-(goalsRemaining-1), 1);
-              if (DEBUG_MESSAGES) {
-                char buf[256]; 
-                sprintf(buf, "Goals remaining = %d, Goals Until Wiz = %d, goalcount = %d, LO=%d, WizG=0x%04X\n", goalsRemaining, GoalsUntilWizard, goalCount, WizardGoals[CurrentPlayer], NumCarryWizardGoals[CurrentPlayer]);
-                Serial.write(buf);
-              }
-            }
-            IdleMode = IDLE_MODE_ANNOUNCE_GOALS;
-            ShowLampAnimation(2, 40, CurrentTime, 11, false, false);
-            specialAnimationRunning = true;
-          }
+          return;
         }
-*/
+      }
+      BallSearchNextSolenoidTime = CurrentTime + 600;
+    }
+  }
 }
+
+
 
 
 boolean AddABall(boolean ballLocked = false, boolean ballSave = true) {
@@ -3089,14 +3125,60 @@ unsigned short CurrentBattleLetterPosition = 0xFF;
 byte GIFlashIndex = 0;
 unsigned long GIFlashTimer = 0;
 unsigned int GIFlashChangeState[NUM_GI_FLASH_SEQUENCE_ENTRIES] = {1000, 1250, 2000, 2250, 3000, 3300, 3500, 3900, 5000, 6500};
+boolean StormAddABallServed = false;
+
 
 // This function manages all timers, flags, and lights
 int ManageGameMode() {
+
   int returnState = MACHINE_STATE_NORMAL_GAMEPLAY;
 
-  boolean specialAnimationRunning = false;
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  // If the last ball in play drained, ramp music pitch down before counting bonus
+  if (BallDrainPitchDropActive) {
+    unsigned long elapsed = CurrentTime - BallDrainPitchDropStart;
+
+    if (elapsed >= BALL_DRAIN_PITCH_DROP_MS) {
+      // Drop complete: silence audio and restore normal pitch for bonus/next ball
+      BallDrainPitchDropActive = false;
+      Audio.StopAllAudio();
+      Audio.SetSampleRateOffset(0); // Reset WAV Trigger offset to 0 (normal speed/pitch)
+      ClearCalloutQueue();
+      return MACHINE_STATE_COUNTDOWN_BONUS;
+    }
+
+    // Throttle updates so we don't flood the WAV Trigger serial link every loop
+    if ((CurrentTime - BallDrainPitchLastStep) >= BALL_DRAIN_PITCH_STEP_MS) {
+      BallDrainPitchLastStep = CurrentTime;
+      // Linearly interpolate from 0 down to BALL_DRAIN_PITCH_MIN_OFFSET
+      long offset = ((long)elapsed * BALL_DRAIN_PITCH_MIN_OFFSET) / BALL_DRAIN_PITCH_DROP_MS;
+      Audio.SetSampleRateOffset((int)offset);
+    }
+
+    // Keep loop timing accurate and hold in normal gameplay until the drop ends
+    LastTimeThroughLoop = CurrentTime;
+    return MACHINE_STATE_NORMAL_GAMEPLAY;
+  }
+
+
+
+  boolean specialAnimationRunning = false;
   UpdateDropTargets();
+
 
   // Freeze active frenzy and playfield multiplier timers during multiball
   if (NumberOfBallsInPlay > 1) {
@@ -3148,8 +3230,12 @@ int ManageGameMode() {
   if (LoopMultiballCountChangedTime && CurrentTime>(LoopMultiballCountChangedTime+1500)) {
     LoopMultiballCountChangedTime = 0;
   }
-  if (NumberOfBallsInPlay==1) {
-    // If we drop into single ball, turn off any multiballs running
+
+
+  boolean saucerHoldingBall = (Saucer1ScheduledEject != 0) || (Saucer2ScheduledEject != 0);
+
+  if (NumberOfBallsInPlay==1 && !saucerHoldingBall) {
+    // If we drop into single ball and no saucer is holding a ball, turn off any multiballs running
     if (LoopMultiballRunning || SpinnerMultiballRunning || StormMultiballRunning || JailBreakMultiballRunning) {
       if (StormMultiballRunning) {
         // Drop targets need to be reset at end of storm
@@ -3161,15 +3247,14 @@ int ManageGameMode() {
         DropTargetResetTime[2] = 0;
       }
 
-
       if (SpinnerMultiballRunning) {
         TotalSpins[CurrentPlayer] = 0;
+        if (PlayfieldMultiplierExpiration == 0 && PlayfieldMultiplier > 1) {
+          PlayfieldMultiplier = 1;
+        }
       }
 
-
       ResetMultiballFlags();
-
-
 
       if (DEBUG_MESSAGES) Serial.write("Dropped multiballs because BIP=1\n");
       if (SpinnerFrenzyEndTime) {
@@ -3180,14 +3265,14 @@ int ManageGameMode() {
         PlayBackgroundSong(SOUND_EFFECT_BACKGROUND_AFTER_MULTI);
       }
     }
-  } else {
+  } else if (NumberOfBallsInPlay > 1) {
     if (MultiballBallSave==0) BallSaveEndTime = 0;
   }
 
   if ((CurrentTime - LastSwitchHitTime) > 3000) TimersPaused = true;
   else TimersPaused = false;
 
-  if (Saucer1ScheduledEject && (CurrentTime>Saucer1ScheduledEject || NumberOfBallsInPlay==1)) {
+  if (Saucer1ScheduledEject && (CurrentTime>Saucer1ScheduledEject || NumberOfBallsInPlay==0)) {
     Saucer1ScheduledEject = 0;
     EjectUnlockedBall(0);
     Audio.StopSound(SOUND_EFFECT_SAUCER_HOLD);
@@ -3198,7 +3283,7 @@ int ManageGameMode() {
     }
   }
 
-  if (Saucer2ScheduledEject && (CurrentTime>Saucer2ScheduledEject || NumberOfBallsInPlay==1)) {
+  if (Saucer2ScheduledEject && (CurrentTime>Saucer2ScheduledEject || NumberOfBallsInPlay==0)) {
     Saucer2ScheduledEject = 0;
     EjectUnlockedBall(1);
     Audio.StopSound(SOUND_EFFECT_SAUCER_HOLD);
@@ -3215,12 +3300,11 @@ int ManageGameMode() {
 
   if (StormMultiballReady[CurrentPlayer] && CurrentTime>(StormLampsLastChange+380)) {
     StormLampsLastChange = CurrentTime;
-    StandupHits[CurrentPlayer] = StandupHits[CurrentPlayer] * 2;
-    if (StandupHits[CurrentPlayer] > STANDUPS_ALL) {
-      StandupHits[CurrentPlayer] |= STANDUP_1;
-      StandupHits[CurrentPlayer] &= STANDUPS_ALL;
-    }
+    StormLampAnimIndex = (StormLampAnimIndex + 1) % 9;
   }
+
+
+
 
   if (FrenzyDropLastHit && CurrentTime>(FrenzyDropLastHit+600)) FrenzyDropLastHit = 0;
   if (LastTurnaroundHit && CurrentTime>(LastTurnaroundHit+600)) LastTurnaroundHit = 0;
@@ -3266,6 +3350,7 @@ int ManageGameMode() {
         AnnounceStatus();
       } else {
         TicksCountedTowardsStatus = 0;
+        BallSearchCyclesCompleted = 0;
         IdleMode = IDLE_MODE_NONE;
       }
 
@@ -3395,21 +3480,22 @@ int ManageGameMode() {
           }
           PlayBackgroundSong(SOUND_EFFECT_BACKGROUND_MULTIBALL);
 
-          // FIX: actually serve the third ball from the trough
-          AddABall(false, MultiballBallSave != 0);
+          // Serve the third ball from the trough if available
+          StormAddABallServed = AddABall(false, MultiballBallSave != 0);
         }
         specialAnimationRunning = true;
         ShowLampAnimation(0, 20, (CurrentTime-GameModeStartTime), 20, false, false);
-
 
         if (GameModeStage==0 && CurrentTime>(GameModeStartTime+3000)) {
           GameModeStage = 1;
           BallFirstSwitchHitTime = 0;
           NumberOfBallsLocked = 0;
-          NumberOfBallsInPlay = TotalBallsLoaded;
+          // Reconcile BIP strictly against trough + saucer balls
+          byte ballsInTrough = CountBallsInTrough();
+          NumberOfBallsInPlay = (TotalBallsLoaded > ballsInTrough) ? (TotalBallsLoaded - ballsInTrough) : 1;
           if (DEBUG_MESSAGES) {
             char buf[128];
-            sprintf(buf, "addaball ML=%d, BL=%d, BIP=%d, T=%d, PL=%d\n", MachineLocks, NumberOfBallsLocked, NumberOfBallsInPlay, CountBallsInTrough(), PlayerLockStatus[CurrentPlayer]);
+            sprintf(buf, "addaball ML=%d, BL=%d, BIP=%d, T=%d, PL=%d\n", MachineLocks, NumberOfBallsLocked, NumberOfBallsInPlay, ballsInTrough, PlayerLockStatus[CurrentPlayer]);
             Serial.write(buf);
           }
         }
@@ -3417,18 +3503,20 @@ int ManageGameMode() {
           GameModeStage = 2;
           QueueNotification(SOUND_EFFECT_VP_RETURN_TO_VALHALLA, 10);
         }
-        if (GameModeStage && BallFirstSwitchHitTime) {
+        if (GameModeStage && (BallFirstSwitchHitTime || !StormAddABallServed)) {
           // Kick the saucer balls
           Saucer1ScheduledEject = CurrentTime + 250;
           Saucer2ScheduledEject = CurrentTime + 750;
           MachineLocks = 0;
           NumberOfBallsLocked = 0;
-          NumberOfBallsInPlay = TotalBallsLoaded - CountBallsInTrough();
+          byte ballsInTrough = CountBallsInTrough();
+          NumberOfBallsInPlay = (TotalBallsLoaded > ballsInTrough) ? (TotalBallsLoaded - ballsInTrough) : 2;
           IncreasePlayfieldMultiplier(30000);
           if (MultiballBallSave==0) BallSaveEndTime = 0;
           SetGameMode(GAME_MODE_UNSTRUCTURED_PLAY);
         }
         break;
+
   }
   if ( !specialAnimationRunning && NumTiltWarnings <= MaxTiltWarnings ) {
     ShowBonusXLamps();
@@ -3519,6 +3607,7 @@ int ManageGameMode() {
           // if we haven't used the ball save, and we're under the time limit, then save the ball
           if (BallSaveEndTime && CurrentTime<(BallSaveEndTime+BALL_SAVE_GRACE_PERIOD)) {
             RPU_PushToTimedSolenoidStack(SOL_BALL_SERVE, BALL_SERVE_SOLENOID_TIME, CurrentTime + 100);
+            ClearCalloutQueue();
             QueueNotification(SOUND_EFFECT_VP_SHOOT_AGAIN, 10);
             RPU_SetLampState(LAMP_SHOOT_AGAIN, 0);
             BallTimeInTrough = CurrentTime;
@@ -3532,14 +3621,25 @@ int ManageGameMode() {
           } else {
             if (NumberOfBallsInPlay) NumberOfBallsInPlay -= 1;
             if (NumberOfBallsInPlay==0) {
+              // Flush any score animation still counting up before ending the ball
               if (ScoreAdditionAnimationStartTime != 0) {
                 CurrentScores[CurrentPlayer] += ScoreAdditionAnimation;
                 ScoreAdditionAnimation = 0;
                 ScoreAdditionAnimationStartTime = 0;
               }
               ShowPlayerScores(0xFF, false, false);
-              Audio.StopAllAudio();
-              returnState = MACHINE_STATE_COUNTDOWN_BONUS;
+              ClearCalloutQueue();
+
+              // Play the dropping pitch shift when music is audible and the ball wasn't tilted
+              if (MusicVolume > 0 && NumTiltWarnings <= MaxTiltWarnings) {
+                BallDrainPitchDropActive = true;
+                BallDrainPitchDropStart = CurrentTime;
+                BallDrainPitchLastStep = 0; // Forces the first step on the very next loop
+              } else {
+                // Skip the pitch shift when muted or tilted and go straight to bonus
+                Audio.StopAllAudio();
+                returnState = MACHINE_STATE_COUNTDOWN_BONUS;
+              }
             }
           }
         }
@@ -3552,8 +3652,6 @@ int ManageGameMode() {
   return returnState;
 }
 
-
-
 unsigned long CountdownStartTime = 0;
 unsigned long LastCountdownReportTime = 0;
 unsigned long BonusCountDownEndTime = 0;
@@ -3561,9 +3659,22 @@ byte DecrementingBonusCounter;
 byte IncrementingBonusXCounter;
 byte TotalBonus = 0;
 byte TotalBonusX = 0;
-boolean CountdownBonusHurryUp = false;
 
 int CountDownDelayTimes[] = {175, 130, 105, 90, 80, 70, 60, 40, 30, 20};
+
+unsigned long BonusCountdownLampOffTime = 0;
+#define BONUS_LAMP_MIN_ON_MS 35
+
+
+void ShowCountdownBonusXLamp(boolean lampOn) {
+  byte curBonusX = BonusX[CurrentPlayer];
+  RPU_SetLampState(LAMP_BONUS_MULT_1, lampOn && (curBonusX==1 || curBonusX==6));
+  RPU_SetLampState(LAMP_BONUS_MULT_2, lampOn && (curBonusX==2 || curBonusX==7));
+  RPU_SetLampState(LAMP_BONUS_MULT_3, lampOn && (curBonusX==3 || curBonusX==8));
+  RPU_SetLampState(LAMP_BONUS_MULT_4, lampOn && (curBonusX==4 || curBonusX==9));
+  RPU_SetLampState(LAMP_BONUS_MULT_5, lampOn && (curBonusX>4));
+}
+
 
 int CountdownBonus(boolean curStateChanged) {
 
@@ -3573,29 +3684,46 @@ int CountdownBonus(boolean curStateChanged) {
     CountdownStartTime = CurrentTime;
     LastCountdownReportTime = CurrentTime;
     RPU_TurnOffAllLamps();
-    BonusXAnimationStart = CurrentTime;
-    ShowBonusXLamps();
+    BonusXAnimationStart = 0;
+
+
+
+
+
+    BonusCountdownLampOffTime = 0;
+    ShowCountdownBonusXLamp(false);
     ShowBonusInDisplay();
     IncrementingBonusXCounter = 1;
     DecrementingBonusCounter = Bonus[CurrentPlayer];
     TotalBonus = Bonus[CurrentPlayer];
     TotalBonusX = BonusX[CurrentPlayer];
     CountdownBonusHurryUp = false;
+    CreditResetPressStarted = 0;
 
     BonusCountDownEndTime = 0xFFFFFFFF;
   }
 
   unsigned long countdownDelayTime = (unsigned long)(CountDownDelayTimes[IncrementingBonusXCounter-1]);
   if (CountdownBonusHurryUp && countdownDelayTime>((unsigned long)CountDownDelayTimes[9])) countdownDelayTime=CountDownDelayTimes[9];
-  
+
+  if (BonusCountdownLampOffTime && CurrentTime >= BonusCountdownLampOffTime) {
+    BonusCountdownLampOffTime = 0;
+    ShowCountdownBonusXLamp(false);
+  }
+
   if ((CurrentTime - LastCountdownReportTime) > countdownDelayTime) {
 
     if (DecrementingBonusCounter) {
 
-      // Only give sound & score if this isn't a tilt
+      // Only give sound, score & lamp pulse if this isn't a tilt
       if (NumTiltWarnings <= MaxTiltWarnings) {
         PlaySoundEffect(SOUND_EFFECT_BONUS_COLLECT);
-        CurrentScores[CurrentPlayer] += 1000;        
+        CurrentScores[CurrentPlayer] += 1000;
+
+        unsigned long onMs = countdownDelayTime / 2;
+        if (onMs < BONUS_LAMP_MIN_ON_MS) onMs = BONUS_LAMP_MIN_ON_MS;
+        ShowCountdownBonusXLamp(true);
+        BonusCountdownLampOffTime = (onMs < countdownDelayTime) ? (CurrentTime + onMs) : 0;
       }
 
       DecrementingBonusCounter -= 1;
@@ -3611,11 +3739,13 @@ int CountdownBonus(boolean curStateChanged) {
         Bonus[CurrentPlayer] = TotalBonus;
         ShowBonusInDisplay();
         BonusX[CurrentPlayer] -= 1;
-        BonusXAnimationStart = CurrentTime;
-        ShowBonusXLamps();
+        BonusCountdownLampOffTime = 0;
+        ShowCountdownBonusXLamp(false);
       } else {
         BonusX[CurrentPlayer] = TotalBonusX;
         Bonus[CurrentPlayer] = TotalBonus;
+        BonusCountdownLampOffTime = 0;
+        ShowCountdownBonusXLamp(NumTiltWarnings <= MaxTiltWarnings);
         BonusCountDownEndTime = CurrentTime + 1000;
       }
     }
@@ -3632,6 +3762,8 @@ int CountdownBonus(boolean curStateChanged) {
 
   return MACHINE_STATE_COUNTDOWN_BONUS;
 }
+
+
 
 
 
@@ -3849,26 +3981,30 @@ void HandleSaucerDownSwitch(byte switchIndex) {
       Saucer1ScheduledEject = CurrentTime + 10000;
       StartScoreAnimation( ((unsigned long)LoopMulitballGoal[CurrentPlayer]) * PlayfieldMultiplier * 2 * LOOP_MULTIBALL_JACKPOT_VALUE );
       QueueNotification(SOUND_EFFECT_VP_DOUBLE_JACKPOT, 10);
-    } else if (SpinnerMultiballRunning && NumberOfBallsInPlay > 1 && SpinnerMultiballJackpotReady) {
-      SpinnerMultiballJackpotReady = false;
 
-      // Check if the other saucer is already holding a ball for a Double Jackpot
-      byte numBallsInSaucers = 1;
-      if (switchIndex == 0 && UpperLockSwitchState[1]) numBallsInSaucers += 1;
-      if (switchIndex == 1 && UpperLockSwitchState[0]) numBallsInSaucers += 1;
+
+    } else if (SpinnerMultiballRunning && NumberOfBallsInPlay > 1 &&
+               (SpinnerMultiballJackpotReady ||
+                (switchIndex == 0 && Saucer2ScheduledEject != 0) ||
+                (switchIndex == 1 && Saucer1ScheduledEject != 0))) {
+
+      boolean secondSaucerHitDuringHold =
+          ((switchIndex == 0 && Saucer2ScheduledEject != 0) ||
+           (switchIndex == 1 && Saucer1ScheduledEject != 0));
+
+      SpinnerMultiballJackpotReady = false;
 
       if (SpinnerMultiballJackpotValue == 0) SpinnerMultiballJackpotValue = SPINNER_MULTIBALL_JACKPOT_VALUE;
       unsigned long award = SpinnerMultiballJackpotValue * PlayfieldMultiplier;
       FeaturesCompleted[CurrentPlayer] |= FEATURE_JACKPOT_AWARDED;
 
-      if (numBallsInSaucers == 2) {
-        // Both saucers occupied: award Double Jackpot and kick both immediately
-        award *= 2;
+      if (secondSaucerHitDuringHold) {
+        // Second ball landed in the other saucer while first was holding: upgrade to Double Jackpot
         QueueNotification(SOUND_EFFECT_VP_DOUBLE_JACKPOT, 10);
         Saucer1ScheduledEject = CurrentTime;
         Saucer2ScheduledEject = CurrentTime;
       } else {
-        // Single saucer hit: award regular Jackpot and hold briefly
+        // First saucer hit: award regular Jackpot and hold 3s for a potential Double Jackpot
         QueueNotification(SOUND_EFFECT_VP_JACKPOT, 10);
         if (switchIndex == 0) Saucer1ScheduledEject = CurrentTime + 3000;
         else Saucer2ScheduledEject = CurrentTime + 3000;
@@ -3876,11 +4012,13 @@ void HandleSaucerDownSwitch(byte switchIndex) {
 
       StartScoreAnimation(award);
 
-
-      // Reset jackpot value back to base for the next spinner build cycle
-      SpinnerMultiballJackpotValue = SPINNER_MULTIBALL_JACKPOT_VALUE;
-      SpinnerMultiballJackpotMultiplier = 1;
+      // Reset jackpot value back to base once both saucers eject or on single hit
+      if (secondSaucerHitDuringHold) {
+        SpinnerMultiballJackpotValue = SPINNER_MULTIBALL_JACKPOT_VALUE;
+        SpinnerMultiballJackpotMultiplier = 1;
+      }
       SpinnerMultiballDisplayTime = CurrentTime;
+
     } else {
 
 
@@ -3951,14 +4089,10 @@ int HandleSystemSwitches(int curState, byte switchHit) {
       AddCoin(SwitchToChuteNum(switchHit));
       break;
     case SW_CREDIT_RESET:
-      if (MachineState == MACHINE_STATE_MATCH_MODE) {
-        // If the first ball is over, pressing start again resets the game
-        if (Credits >= 1 || FreePlayMode) {
-          if (!FreePlayMode) {
-            Credits -= 1;
-            RPU_WriteByteToEEProm(RPU_CREDITS_EEPROM_BYTE, Credits);
-            STORM23_SetDisplayCredits(Credits, !FreePlayMode);
-          }
+      if (MachineState == MACHINE_STATE_COUNTDOWN_BONUS) {
+        CountdownBonusHurryUp = true;
+      } else if (MachineState == MACHINE_STATE_MATCH_MODE) {
+        if (AddPlayer(true)) {
           returnState = MACHINE_STATE_INIT_GAMEPLAY;
         }
       } else {
@@ -3969,26 +4103,25 @@ int HandleSystemSwitches(int curState, byte switchHit) {
       MoveBallFromOutholeToRamp(true);
       break;
     case SW_PLUMB_TILT:
-//    case SW_ROLL_TILT:
-//    case SW_PLAYFIELD_TILT:
-      // This should be debounced
       if (IdleMode != IDLE_MODE_BALL_SEARCH && (CurrentTime - LastTiltWarningTime) > TILT_WARNING_DEBOUNCE_TIME) {
         LastTiltWarningTime = CurrentTime;
         NumTiltWarnings += 1;
         if (NumTiltWarnings > MaxTiltWarnings) {
+          Audio.StopAllAudio();
+          ClearCalloutQueue();
           RPU_DisableSolenoidStack();
           RPU_SetDisableFlippers(true);
           RPU_TurnOffAllLamps();
           RPU_SetLampState(LAMP_HEAD_TILT, 1);
-          Audio.StopAllAudio();
         }
         PlaySoundEffect(SOUND_EFFECT_TILT_WARNING);
       }
-      break;  
+      break;
   }
 
   return returnState;
 }
+
 
 void SpotReturnLane() {
   for (byte count = 0; count < 4; count++) {
@@ -4163,9 +4296,13 @@ boolean HandleDropTarget(byte bankNum, byte switchHit) {
       }
 
     } else {
-      PlaySoundEffect(SOUND_EFFECT_DROP_TARGET_NO_POINTS);
+      // Bank is below current stage: award build points & bonus instead of nothing
+      AddToBonus(1);
+      CurrentScores[CurrentPlayer] += PlayfieldMultiplier * 250;
+      PlaySoundEffect(SOUND_EFFECT_DROP_TARGET_HIT);
+
       if (bankNum>DropTargetStage[CurrentPlayer]) {
-        // Reset drops and stage
+        // Hit a bank ahead of stage: reset drops and stage
         if (DropTargets1.GetStatus(false)) DropTargets1.ResetDropTargets(CurrentTime + 1250, true);
         if (DropTargets2.GetStatus(false)) DropTargets2.ResetDropTargets(CurrentTime + 1500, true);
         if (DropTargets3.GetStatus(false)) DropTargets3.ResetDropTargets(CurrentTime + 1750, true);
@@ -4175,6 +4312,7 @@ boolean HandleDropTarget(byte bankNum, byte switchHit) {
         DropTargetStage[CurrentPlayer] = 0;
       }
     }
+
 
   }
 
@@ -4359,6 +4497,7 @@ void UpdateLocksBasedOnStandups(unsigned int startingHits) {
         PlayerLockStatus[CurrentPlayer] |= LOCK_1_AVAILABLE;
       }
       // --- END OF STEP 2 FIX (LOCK 1) ---
+      LoopMultiballCounter = 0;
     }
 
     for (byte count=2; count<7; count++) {
@@ -4713,14 +4852,17 @@ void HandleGamePlaySwitches(byte switchHit) {
       break;
 
     case SW_OUTLANES_BOTTOM:
-      QueueNotification(SOUND_EFFECT_VP_OUTLANE, 10);
+      PlaySoundEffect(SOUND_EFFECT_OUTLANE);
+      if (CurrentTime + 600 > NextCalloutAllowedTime) {
+        NextCalloutAllowedTime = CurrentTime + 600;
+      }
+      QueueNotification(SOUND_EFFECT_VP_OUTLANE, 6);
       if (BallSaveEndTime) BallSaveEndTime += 3000;
       CurrentScores[CurrentPlayer] += PlayfieldMultiplier * 10000;
     LastSwitchHitTime = CurrentTime;
     if (BallFirstSwitchHitTime == 0) BallFirstSwitchHitTime = CurrentTime;
     break;
   }
-
 }
 
 #define ELIGIBLE_EB_FEATURES (FEATURE_DROP_TARGET_FRENZY | FEATURE_SPINNER_FRENZY | FEATURE_LOOP_MULTIBALL | FEATURE_SPINNER_MULTIBALL | FEATURE_STORM_MULTIBALL)
@@ -4799,22 +4941,17 @@ int RunGamePlayMode(int curState, boolean curStateChanged) {
   }
 
   if (CreditResetPressStarted) {
-    if (CurrentBallInPlay < 2 && AddPlayer()) {
-      // Added a player on Ball 1
+    if (CurrentBallInPlay < 2 && CurrentNumPlayers < 4 && AddPlayer()) {
+      // Added a player on Ball 1 (when fewer than 4 players are in the game)
       if (DEBUG_MESSAGES) {
         Serial.write("Start game button pressed\n\r");
       }
       CreditResetPressStarted = 0;
-    } else {
-      // Either Ball 2+, or 4 players already in game: allow hold-to-reset
+    } else if (MachineState != MACHINE_STATE_INIT_GAMEPLAY) {
+      // Ball 2+, or 4 players already in game: require holding button for full reset duration
       if (RPU_ReadSingleSwitchState(SW_CREDIT_RESET)) {
         if (TimeRequiredToResetGame != 99 && (CurrentTime - CreditResetPressStarted) >= ((unsigned long)TimeRequiredToResetGame*1000)) {
-          if (Credits >= 1 || FreePlayMode) {
-            if (!FreePlayMode) {
-              Credits -= 1;
-              RPU_WriteByteToEEProm(RPU_CREDITS_EEPROM_BYTE, Credits);
-              STORM23_SetDisplayCredits(Credits, !FreePlayMode);
-            }
+          if (AddPlayer(true)) {
             returnState = MACHINE_STATE_INIT_GAMEPLAY;
             CreditResetPressStarted = 0;
           }
@@ -4822,15 +4959,19 @@ int RunGamePlayMode(int curState, boolean curStateChanged) {
       } else {
         CreditResetPressStarted = 0;
       }
+    } else {
+      CreditResetPressStarted = 0;
     }
   }
 
-  if (lastBallFirstSwitchHitTime==0 && BallFirstSwitchHitTime!=0) {
+  // Only start the initial ball save once per ball (when GameMode is still Skill Shot)
+  if (lastBallFirstSwitchHitTime==0 && BallFirstSwitchHitTime!=0 && GameMode==GAME_MODE_SKILL_SHOT) {
     BallSaveEndTime = BallFirstSwitchHitTime + ((unsigned long)BallSaveNumSeconds)*1000;
   }
   if (BallSaveEndTime && CurrentTime>(BallSaveEndTime+BALL_SAVE_GRACE_PERIOD)) {
     BallSaveEndTime = 0;
   }
+
 
   if (!ScrollingScores && CurrentScores[CurrentPlayer] > RPU_OS_MAX_DISPLAY_SCORE) {
     CurrentScores[CurrentPlayer] -= (RPU_OS_MAX_DISPLAY_SCORE + 1);
@@ -4841,21 +4982,22 @@ int RunGamePlayMode(int curState, boolean curStateChanged) {
     LastTimeScoreChanged = CurrentTime;
 
     if (!TournamentScoring) {
-        for (int awardCount = 0; awardCount < 3; awardCount++) {
-          if (AwardScores[awardCount] != 0 && scoreAtTop < AwardScores[awardCount] && CurrentScores[CurrentPlayer] >= AwardScores[awardCount]) {
-            // Player has just passed an award score, so we need to award it
-            if (((ScoreAwardReplay >> awardCount) & 0x01)) {
-              AddSpecialCredit();
-            } else if (!ExtraBallCollected) {
-              AwardExtraBall();
-            }
+      for (int awardCount = 0; awardCount < 3; awardCount++) {
+        if (AwardScores[awardCount] != 0 && scoreAtTop < AwardScores[awardCount] && CurrentScores[CurrentPlayer] >= AwardScores[awardCount]) {
+          // Player has just passed an award score, so we need to award it
+          if (((ScoreAwardReplay >> awardCount) & 0x01)) {
+            AddSpecialCredit();
+          } else if (!ExtraBallCollected) {
+            AwardExtraBall();
           }
         }
+      }
     }
   }
 
   return returnState;
 }
+
 
 
 unsigned long LastLEDUpdateTime = 0;
@@ -4897,6 +5039,7 @@ void loop() {
     MachineStateChanged = false;
   }
 
+  UpdateCalloutQueue();
   RPU_Update(CurrentTime);
   Audio.Update(CurrentTime);
 

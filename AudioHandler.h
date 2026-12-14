@@ -169,6 +169,14 @@ class AudioHandler
     void SetNotificationsVolume(byte s_volume);
     void SetMusicVolume(byte s_volume);
     void SetMusicDuckingGain(byte s_ducking);
+    void SetSampleRateOffset(int offset) {
+      #if defined(RPU_OS_USE_WAV_TRIGGER) || defined(RPU_OS_USE_WAV_TRIGGER_1p3)
+      wTrig.samplerateOffset(offset);
+      #else
+      (void)offset;
+      #endif
+    }
+
 
     boolean PlayBackgroundSoundtrack(AudioSoundtrack *soundtrackArray, unsigned short numSoundtrackEntries, unsigned long currentTime, boolean randomOrder=true);
     boolean PlayBackgroundSong(unsigned short trackIndex, boolean loopTrack=true);
