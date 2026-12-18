@@ -2867,7 +2867,7 @@ int InitGamePlay(boolean curStateChanged) {
 
 
 // Duration and resolution of the downward "tape-stop" pitch shift on drain
-#define BALL_DRAIN_PITCH_DROP_MS      900      // Total length of the pitch drop in milliseconds
+#define BALL_DRAIN_PITCH_DROP_MS      650      // Total length of the pitch drop in milliseconds
 #define BALL_DRAIN_PITCH_STEP_MS      45       // Interval between serial offset updates (~20 steps total)
 #define BALL_DRAIN_PITCH_MIN_OFFSET   (-16384) // Target WAV Trigger offset (-32767 = 1 octave down)
 
@@ -2981,7 +2981,7 @@ int InitNewBall(bool curStateChanged) {
     DropTargets2.ResetDropTargets(CurrentTime + 250, true);
     DropTargets3.ResetDropTargets(CurrentTime + 400, true);
 
-    RPU_PushToTimedSolenoidStack(SOL_BALL_SERVE, BALL_SERVE_SOLENOID_TIME, CurrentTime + 600);
+    RPU_PushToTimedSolenoidStack(SOL_BALL_SERVE, BALL_SERVE_SOLENOID_TIME, CurrentTime + 200);
     NumberOfBallsInPlay = 1;
 
 
@@ -3596,7 +3596,7 @@ int ManageGameMode() {
     } else {
       // Make sure the ball stays on the sensor for at least
       // 1 second to be sure that it's not bouncing or passing through
-      if (CurrentTime > (BallTimeInTrough+1100)) {
+      if (CurrentTime > (BallTimeInTrough+600)) {
         if (BallFirstSwitchHitTime == 0 && NumTiltWarnings <= MaxTiltWarnings) {
           // Nothing hit yet, so return the ball to the player
           if (DEBUG_MESSAGES) {
@@ -3750,7 +3750,7 @@ int CountdownBonus(boolean curStateChanged) {
         Bonus[CurrentPlayer] = TotalBonus;
         BonusCountdownLampOffTime = 0;
         ShowCountdownBonusXLamp(NumTiltWarnings <= MaxTiltWarnings);
-        BonusCountDownEndTime = CurrentTime + 1000;
+        BonusCountDownEndTime = CurrentTime + 600;
       }
     }
 
@@ -4872,10 +4872,12 @@ void HandleGamePlaySwitches(byte switchHit) {
 
     case SW_OUTLANES_BOTTOM:
       PlaySoundEffect(SOUND_EFFECT_OUTLANE);
-      if (CurrentTime + 600 > NextCalloutAllowedTime) {
-        NextCalloutAllowedTime = CurrentTime + 600;
+      if (NumberOfBallsInPlay <= 1) {
+        if (CurrentTime + 600 > NextCalloutAllowedTime) {
+          NextCalloutAllowedTime = CurrentTime + 600;
+        }
+        QueueNotification(SOUND_EFFECT_VP_OUTLANE, 6);
       }
-      QueueNotification(SOUND_EFFECT_VP_OUTLANE, 6);
       if (BallSaveEndTime) BallSaveEndTime += 3000;
       CurrentScores[CurrentPlayer] += PlayfieldMultiplier * 10000;
     LastSwitchHitTime = CurrentTime;
