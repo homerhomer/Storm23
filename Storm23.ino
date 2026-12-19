@@ -793,33 +793,37 @@ void ShowPlayfieldMultiplierLamps() {
 
 byte StormLampAnimIndex = 0;
 
+
 void ShowStandupLamps() {
 
-  if (GameMode==GAME_MODE_SKILL_SHOT) {
-    byte targetNum = ((CurrentTime-GameModeStartTime)/(650 - ((unsigned long)CurrentBallInPlay)*100))%8;
-    if (targetNum>4) targetNum = 8 - targetNum;
-    SkillShotTarget = targetNum + 2;
+    if (GameMode==GAME_MODE_SKILL_SHOT) {
+      byte targetNum = ((CurrentTime-GameModeStartTime)/(650 - ((unsigned long)CurrentBallInPlay)*100))%8;
+      if (targetNum>4) targetNum = 8 - targetNum;
+      SkillShotTarget = targetNum + 2;
 
-    for (byte count=0; count<5; count++) {
-      RPU_SetLampState(LAMP_TARGET_3+count, count==targetNum);
+      for (byte count=0; count<5; count++) {
+        RPU_SetLampState(LAMP_TARGET_3+count, count==targetNum);
+      }
+      RPU_SetLampState(LAMP_TARGET_1, 0);
+      RPU_SetLampState(LAMP_TARGET_2, 0);
+      RPU_SetLampState(LAMP_TARGET_8, 0);
+      RPU_SetLampState(LAMP_TARGET_9, 0);
+    } else if (StormMultiballReady[CurrentPlayer]) {
+      unsigned int targetBit = STANDUP_1;
+      for (byte count=0; count<9; count++) {
+        RPU_SetLampState(LAMP_TARGET_1+count, (targetBit & StandupHits[CurrentPlayer])?true:false);
+        targetBit *= 2;
+      }
+    } else {
+      unsigned int targetBit = STANDUP_1;
+      for (byte count=0; count<9; count++) {
+        RPU_SetLampState(LAMP_TARGET_1+count, (targetBit & StandupHits[CurrentPlayer])||StandupFlashEndTime[count], 0, StandupFlashEndTime[count]?100:0);
+        targetBit *= 2;
+      }
     }
-    RPU_SetLampState(LAMP_TARGET_1, 0);
-    RPU_SetLampState(LAMP_TARGET_2, 0);
-    RPU_SetLampState(LAMP_TARGET_8, 0);
-    RPU_SetLampState(LAMP_TARGET_9, 0);
-  } else if (StormMultiballReady[CurrentPlayer]) {
-    for (byte count=0; count<9; count++) {
-      RPU_SetLampState(LAMP_TARGET_1+count, count==StormLampAnimIndex);
-    }
-  } else {
-    unsigned int targetBit = STANDUP_1;
-    for (byte count=0; count<9; count++) {
-      RPU_SetLampState(LAMP_TARGET_1+count, (targetBit & StandupHits[CurrentPlayer])||StandupFlashEndTime[count], 0, StandupFlashEndTime[count]?100:0);
-      targetBit *= 2;
-    }
-  }
 
 }
+
 
 
 
@@ -2867,7 +2871,7 @@ int InitGamePlay(boolean curStateChanged) {
 
 
 // Duration and resolution of the downward "tape-stop" pitch shift on drain
-#define BALL_DRAIN_PITCH_DROP_MS      650      // Total length of the pitch drop in milliseconds
+#define BALL_DRAIN_PITCH_DROP_MS      900      // Total length of the pitch drop in milliseconds
 #define BALL_DRAIN_PITCH_STEP_MS      45       // Interval between serial offset updates (~20 steps total)
 #define BALL_DRAIN_PITCH_MIN_OFFSET   (-16384) // Target WAV Trigger offset (-32767 = 1 octave down)
 
@@ -2981,7 +2985,7 @@ int InitNewBall(bool curStateChanged) {
     DropTargets2.ResetDropTargets(CurrentTime + 250, true);
     DropTargets3.ResetDropTargets(CurrentTime + 400, true);
 
-    RPU_PushToTimedSolenoidStack(SOL_BALL_SERVE, BALL_SERVE_SOLENOID_TIME, CurrentTime + 200);
+    RPU_PushToTimedSolenoidStack(SOL_BALL_SERVE, BALL_SERVE_SOLENOID_TIME, CurrentTime + 600);
     NumberOfBallsInPlay = 1;
 
 
@@ -3300,7 +3304,8 @@ int ManageGameMode() {
 
   if (StormMultiballReady[CurrentPlayer] && CurrentTime>(StormLampsLastChange+380)) {
     StormLampsLastChange = CurrentTime;
-    StormLampAnimIndex = (StormLampAnimIndex + 1) % 9;
+    StandupHits[CurrentPlayer] = ((StandupHits[CurrentPlayer] << 1) & STANDUPS_ALL) |
+    ((StandupHits[CurrentPlayer] & STANDUP_9) ? STANDUP_1 : 0);
   }
 
 
@@ -3596,7 +3601,7 @@ int ManageGameMode() {
     } else {
       // Make sure the ball stays on the sensor for at least
       // 1 second to be sure that it's not bouncing or passing through
-      if (CurrentTime > (BallTimeInTrough+600)) {
+      if (CurrentTime > (BallTimeInTrough+1000)) {
         if (BallFirstSwitchHitTime == 0 && NumTiltWarnings <= MaxTiltWarnings) {
           // Nothing hit yet, so return the ball to the player
           if (DEBUG_MESSAGES) {
@@ -3750,7 +3755,7 @@ int CountdownBonus(boolean curStateChanged) {
         Bonus[CurrentPlayer] = TotalBonus;
         BonusCountdownLampOffTime = 0;
         ShowCountdownBonusXLamp(NumTiltWarnings <= MaxTiltWarnings);
-        BonusCountDownEndTime = CurrentTime + 600;
+        BonusCountDownEndTime = CurrentTime + 1000;
       }
     }
 
@@ -4603,22 +4608,17 @@ void HandleStandupTarget(byte switchHit) {
 
   unsigned short startingHits = StandupHits[CurrentPlayer];
   unsigned int targetBit = STANDUP_1 << targetIndex;
-
   unsigned long targetAlreadyFlashingMultiplier = (StandupFlashEndTime[targetIndex]) ? 2 : 1;
-
   StandupFlashEndTime[targetIndex] = CurrentTime + 2000;
 
-
-  if (GameMode==GAME_MODE_SKILL_SHOT) {
-    if (SkillShotTarget==targetIndex) {
-      QueueNotification(SOUND_EFFECT_VP_SKILL_SHOT, 6);
-      StartScoreAnimation(PlayfieldMultiplier * ((unsigned long)CurrentBallInPlay) * 25000);
-
-      for (byte count=2; count<7; count++) {
-        StandupFlashEndTime[count] = CurrentTime + 4000;
-      }
+  if (GameMode==GAME_MODE_SKILL_SHOT && SkillShotTarget==targetIndex) {
+    QueueNotification(SOUND_EFFECT_VP_SKILL_SHOT, 6);
+    StartScoreAnimation(PlayfieldMultiplier * ((unsigned long)CurrentBallInPlay) * 25000);
+    for (byte count=2; count<7; count++) {
+      StandupFlashEndTime[count] = CurrentTime + 4000;
     }
   }
+
 
   if (StandupHits[CurrentPlayer]&targetBit) {
     // Already hit this one
