@@ -825,8 +825,6 @@ void ShowStandupLamps() {
 }
 
 
-
-
 void ShowLaneAndRolloverLamps() {
   if (GameMode==GAME_MODE_SKILL_SHOT) {
     RPU_SetLampState(LAMP_LEFT_RETURN_TOP, 0);
@@ -836,14 +834,14 @@ void ShowLaneAndRolloverLamps() {
   } else if (LastLeftInlane) {
     RPU_SetLampState(LAMP_LEFT_RETURN_TOP, 0);
     RPU_SetLampState(LAMP_RIGHT_RETURN_TOP, 0);
-    RPU_SetLampState(LAMP_LEFT_INLANE_BOTTOM, 0);
+    RPU_SetLampState(LAMP_LEFT_INLANE_BOTTOM, ReturnLaneStatus[CurrentPlayer] & 0x04);
     RPU_SetLampState(LAMP_RIGHT_INLANE_BOTTOM, (CombosAchieved[CurrentPlayer]&COMBO_LEFT_TO_RIGHT)==0, 0, 100);
   } else if (LastRightInlane) {
     RPU_SetLampState(LAMP_LEFT_RETURN_TOP, 0);
     RPU_SetLampState(LAMP_RIGHT_RETURN_TOP, 0);
     RPU_SetLampState(LAMP_LEFT_INLANE_BOTTOM, (CombosAchieved[CurrentPlayer]&COMBO_RIGHT_TO_LEFT)==0, 0, 100);
-    RPU_SetLampState(LAMP_RIGHT_INLANE_BOTTOM, 0);
-  } else {  
+    RPU_SetLampState(LAMP_RIGHT_INLANE_BOTTOM, ReturnLaneStatus[CurrentPlayer] & 0x08);
+  } else {
     RPU_SetLampState(LAMP_LEFT_RETURN_TOP, ReturnLaneStatus[CurrentPlayer] & 0x01);
     RPU_SetLampState(LAMP_RIGHT_RETURN_TOP, ReturnLaneStatus[CurrentPlayer] & 0x02);
     RPU_SetLampState(LAMP_LEFT_INLANE_BOTTOM, ReturnLaneStatus[CurrentPlayer] & 0x04);
@@ -851,6 +849,7 @@ void ShowLaneAndRolloverLamps() {
   }
 
 }
+
 
 
 void ShowLoopAndSpinnerLamps() {
@@ -3219,13 +3218,13 @@ int ManageGameMode() {
   if (LastLeftInlane && CurrentTime>(LastLeftInlane+COMBO_EXPIRATION_TIME)) LastLeftInlane = 0;
   if (LastRightInlane && CurrentTime>(LastRightInlane+COMBO_EXPIRATION_TIME)) LastRightInlane = 0;
 
-  if (ReturnLaneStatus[CurrentPlayer]==0x0F) {
-    // They've gotten all the return lanes, so we should light the Bonus X on the loop
-    BonusXIncreaseAvailable[CurrentPlayer] += 1;
-    if (BonusXIncreaseAvailable[CurrentPlayer]>8) BonusXIncreaseAvailable[CurrentPlayer] = 8;
-    ReturnLaneStatus[CurrentPlayer] = 0x00;
+  if (ReturnLaneStatus[CurrentPlayer] == 0x0F && BonusXIncreaseAvailable[CurrentPlayer] == 0 && BonusX[CurrentPlayer] < 5) {
+    // They've gotten all the return lanes, so light Bonus X on the loop
+    // and keep all 4 lanes lit (scoring 3,000) until the loop collects it
+    BonusXIncreaseAvailable[CurrentPlayer] = 1;
     PlaySoundEffect(SOUND_EFFECT_BONUS_X_LIT);
   }
+
 
   for (byte count=0; count<9; count++) {
     if (StandupFlashEndTime[count] && CurrentTime>StandupFlashEndTime[count]) StandupFlashEndTime[count] = 0;
@@ -4762,11 +4761,15 @@ void HandleGamePlaySwitches(byte switchHit) {
             StartScoreAnimation(PlayfieldMultiplier * 15 * STORM_MULTIBALL_JACKPOT_VALUE);
           }
         }
-
         if (BonusXIncreaseAvailable[CurrentPlayer]) {
           BonusXIncreaseAvailable[CurrentPlayer] -= 1;
           IncreaseBonusX();
+          if (BonusXIncreaseAvailable[CurrentPlayer] == 0 && BonusX[CurrentPlayer] < 5) {
+            ReturnLaneStatus[CurrentPlayer] = 0x00;
+          }
         }
+
+
         if (LastLeftInlane) AwardCombo(COMBO_LEFT_TO_LOOP);
         else if (LastRightInlane) AwardCombo(COMBO_RIGHT_TO_LOOP);
         if (SpinnerFrenzyEndTime) {
