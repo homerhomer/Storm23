@@ -3778,7 +3778,7 @@ int CountdownBonus(boolean curStateChanged) {
         BonusX[CurrentPlayer] = TotalBonusX;
         Bonus[CurrentPlayer] = TotalBonus;
         BonusCountdownLampOffTime = 0;
-        ShowCountdownBonusXLamp(NumTiltWarnings <= MaxTiltWarnings);
+        ShowCountdownBonusXLamp(false);
         BonusCountDownEndTime = CurrentTime + 1000;
       }
     }
