@@ -357,6 +357,11 @@ byte IdleMode;
 byte SkillShotTarget;
 byte DropTargetMode[4];
 byte DropTargetStage[4];
+#define DROP_TARGET_ROAM_INTERVAL_MS  3000
+
+boolean DropTargetRoaming[4];
+byte DropTargetBanksCleared[4];
+unsigned long DropTargetRoamLastSwitch = 0;
 byte AlternationMode[4];
 byte ReturnLaneStatus[4];
 byte LoopSpinnerAlternation;
@@ -962,21 +967,21 @@ void ShowDropTargetLamps() {
     RPU_SetLampState(LAMP_123_FOR_SPECIAL, 0);
   } else if (DropTargetMode[CurrentPlayer]==DROP_TARGETS_IN_ORDER) {
     for (byte count=0; count<3; count++) {
+      byte stepsBack = (DropTargetStage[CurrentPlayer] + 3 - count) % 3;
+      boolean bankCompleted = !DropTargetRoaming[CurrentPlayer] &&
+                              stepsBack > 0 &&
+                              stepsBack <= DropTargetBanksCleared[CurrentPlayer];
       RPU_SetLampState(LAMP_TOP_DROP_SPECIAL+count, 0);
       RPU_SetLampState(LAMP_TOP_EXTRA_BALL+count, (ExtraBallLit[CurrentPlayer] && ExtraBallBank[CurrentPlayer]==count), 0, 150);
       RPU_SetLampState(LAMP_TOP_DROP_BANK+count, count==DropTargetStage[CurrentPlayer], 0, 250);
-      RPU_SetLampState(LAMP_TOP_DROP_BANK_COMPLETE+count, DropTargetStage[CurrentPlayer]>count);
+      RPU_SetLampState(LAMP_TOP_DROP_BANK_COMPLETE+count, (DropTargetStage[CurrentPlayer]==count) || bankCompleted, 0, (DropTargetStage[CurrentPlayer]==count)?150:0);
     }
     RPU_SetLampState(LAMP_123_FOR_SPECIAL, 0);
   } else if (DropTargetMode[CurrentPlayer]==DROP_TARGETS_FRENZY) {
     byte lampPhase = (CurrentTime/100)%3;
     for (byte count=0; count<3; count++) {
-      RPU_SetLampState(LAMP_TOP_DROP_SPECIAL+count, lampPhase==0);
-      if (ExtraBallLit[CurrentPlayer]) {
-        RPU_SetLampState(LAMP_TOP_EXTRA_BALL+count, ExtraBallBank[CurrentPlayer]==count, 0, 150);
-      } else {
-        RPU_SetLampState(LAMP_TOP_EXTRA_BALL+count, lampPhase==1);
-      }
+      RPU_SetLampState(LAMP_TOP_DROP_SPECIAL+count, 0);
+      RPU_SetLampState(LAMP_TOP_EXTRA_BALL+count, (ExtraBallLit[CurrentPlayer] && ExtraBallBank[CurrentPlayer]==count), 0, 150);
       if (DropTargetResetTime[count]==0) RPU_SetLampState(LAMP_TOP_DROP_BANK+count, lampPhase==2);
       else RPU_SetLampState(LAMP_TOP_DROP_BANK+count, DropTargetHurryLamp[count]);
       RPU_SetLampState(LAMP_TOP_DROP_BANK_COMPLETE+count, count==lampPhase);
@@ -986,20 +991,20 @@ void ShowDropTargetLamps() {
     byte lampPhase = (CurrentTime/150)%2;
 
     for (byte count=0; count<3; count++) {
-      RPU_SetLampState(LAMP_TOP_DROP_SPECIAL+count, (DropTargetStage[CurrentPlayer]==count) && lampPhase==0);
-      if (ExtraBallLit[CurrentPlayer]) {
-        RPU_SetLampState(LAMP_TOP_EXTRA_BALL+count, ExtraBallBank[CurrentPlayer]==count, 0, 150);
-      } else {
-        RPU_SetLampState(LAMP_TOP_EXTRA_BALL+count, (DropTargetStage[CurrentPlayer]==count) && lampPhase==0);
-      }
+      byte stepsBack = (DropTargetStage[CurrentPlayer] + 3 - count) % 3;
+      boolean bankCompleted = !DropTargetRoaming[CurrentPlayer] &&
+                              stepsBack > 0 &&
+                              stepsBack <= DropTargetBanksCleared[CurrentPlayer];
+      RPU_SetLampState(LAMP_TOP_DROP_SPECIAL+count, 0);
+      RPU_SetLampState(LAMP_TOP_EXTRA_BALL+count, (ExtraBallLit[CurrentPlayer] && ExtraBallBank[CurrentPlayer]==count), 0, 150);
       if (DropTargetResetTime[count]==0) RPU_SetLampState(LAMP_TOP_DROP_BANK+count, (DropTargetStage[CurrentPlayer]==count) && lampPhase==1);
       else RPU_SetLampState(LAMP_TOP_DROP_BANK+count, DropTargetHurryLamp[count]);
-      RPU_SetLampState(LAMP_TOP_DROP_BANK_COMPLETE+count, DropTargetStage[CurrentPlayer]>=count, 0, (DropTargetStage[CurrentPlayer]==count)?150:0);
+      RPU_SetLampState(LAMP_TOP_DROP_BANK_COMPLETE+count, (DropTargetStage[CurrentPlayer]==count) || bankCompleted, 0, (DropTargetStage[CurrentPlayer]==count)?150:0);
     }
 
     int stageFlash = 500;
-    if (DropTargetStage[CurrentPlayer]==1) stageFlash = 250;
-    if (DropTargetStage[CurrentPlayer]==2) stageFlash = 125;
+    if (DropTargetBanksCleared[CurrentPlayer]==1) stageFlash = 250;
+    if (DropTargetBanksCleared[CurrentPlayer]==2) stageFlash = 125;
     RPU_SetLampState(LAMP_123_FOR_SPECIAL, 1, 0, stageFlash);
   }
 
@@ -2776,6 +2781,8 @@ int InitGamePlay(boolean curStateChanged) {
       CurrentScores[count] = 0;
       DropTargetMode[count] = 0;
       DropTargetStage[count] = 0;
+      DropTargetRoaming[count] = true;
+      DropTargetBanksCleared[count] = 0;
       AlternationMode[count] = 0;
       ReturnLaneStatus[count] = 0;
       StandupHits[count] = 0;
@@ -2974,9 +2981,12 @@ int InitNewBall(bool curStateChanged) {
       StandupFlashEndTime[count] = 0;
     }
 
+    DropTargetRoamLastSwitch = 0;
     if (DropTargetMode[CurrentPlayer]==DROP_TARGETS_FRENZY) {
       DropTargetMode[CurrentPlayer] += 1;
       DropTargetStage[CurrentPlayer] = 0;
+      DropTargetRoaming[CurrentPlayer] = true;
+      DropTargetBanksCleared[CurrentPlayer] = 0;
     }
 
     // Reset Drop Targets
@@ -3072,6 +3082,18 @@ void UpdateDropTargets() {
   DropTargets2.Update(CurrentTime);
   DropTargets3.Update(CurrentTime);
 
+  if (GameMode != GAME_MODE_SKILL_SHOT &&
+      DropTargetMode[CurrentPlayer] != DROP_TARGETS_FRENZY &&
+      DropTargetRoaming[CurrentPlayer]) {
+    if (DropTargetRoamLastSwitch == 0) {
+      DropTargetRoamLastSwitch = CurrentTime;
+    } else if ((CurrentTime - DropTargetRoamLastSwitch) >= DROP_TARGET_ROAM_INTERVAL_MS) {
+      DropTargetRoamLastSwitch = CurrentTime;
+      byte step = 1 + (CurrentTime % 2);
+      DropTargetStage[CurrentPlayer] = (DropTargetStage[CurrentPlayer] + step) % 3;
+    }
+  }
+
   if (DropTargetMode[CurrentPlayer]==DROP_TARGETS_FRENZY) {
     if (DropTargetFrenzyEndTime && NumberOfBallsInPlay > 1) {
       DropTargetFrenzyEndTime += (CurrentTime - LastTimeThroughLoop);
@@ -3082,6 +3104,9 @@ void UpdateDropTargets() {
       DropTargetFrenzyEndTime = 0;
       DropTargetMode[CurrentPlayer] += 1;
       DropTargetStage[CurrentPlayer] = 0;
+      DropTargetRoaming[CurrentPlayer] = true;
+      DropTargetBanksCleared[CurrentPlayer] = 0;
+      DropTargetRoamLastSwitch = CurrentTime;
 
       RestoreBackgroundSong();
 
@@ -4193,12 +4218,31 @@ boolean HandleDropTarget(byte bankNum, byte switchHit) {
     AddToBonus(numTargetsDown);
     CurrentScores[CurrentPlayer] += PlayfieldMultiplier * 100;
 
+    if (DropTargetRoaming[CurrentPlayer] && bankNum == DropTargetStage[CurrentPlayer]) {
+      DropTargetRoaming[CurrentPlayer] = false;
+      DropTargetBanksCleared[CurrentPlayer] = 0;
+
+      if (bankNum != 0 && DropTargets1.GetStatus(false)) {
+        DropTargets1.ResetDropTargets(CurrentTime + 250, true);
+        DropTargetResetTime[0] = 0;
+      }
+      if (bankNum != 1 && DropTargets2.GetStatus(false)) {
+        DropTargets2.ResetDropTargets(CurrentTime + 500, true);
+        DropTargetResetTime[1] = 0;
+      }
+      if (bankNum != 2 && DropTargets3.GetStatus(false)) {
+        DropTargets3.ResetDropTargets(CurrentTime + 750, true);
+        DropTargetResetTime[2] = 0;
+      }
+    }
+
     boolean cleared = curBank->CheckIfBankCleared();
     if (cleared) {
       SpotReturnLane();
-      if (bankNum==DropTargetStage[CurrentPlayer]) {
-        if (bankNum<2) {
-          DropTargetStage[CurrentPlayer] += 1;
+      if (!DropTargetRoaming[CurrentPlayer] && bankNum==DropTargetStage[CurrentPlayer]) {
+        DropTargetBanksCleared[CurrentPlayer] += 1;
+        if (DropTargetBanksCleared[CurrentPlayer] < 3) {
+          DropTargetStage[CurrentPlayer] = (DropTargetStage[CurrentPlayer] + 1) % 3;
           curBank->ResetDropTargets(CurrentTime + 500, true);
           DropTargetResetTime[bankNum] = 0;
           PlaySoundEffect(SOUND_EFFECT_DROP_TARGET_STAGE_COMPLETE);
@@ -4206,6 +4250,7 @@ boolean HandleDropTarget(byte bankNum, byte switchHit) {
           FeaturesCompleted[CurrentPlayer] |= FEATURE_DROP_TARGET_FRENZY;
           CheckFeatureExtraBall();
           DropTargetStage[CurrentPlayer] = 0;
+          DropTargetBanksCleared[CurrentPlayer] = 0;
           DropTargetMode[CurrentPlayer] = DROP_TARGETS_FRENZY;
           IncreasePlayfieldMultiplier(DROP_TARGET_FRENZY_TIME);
           unsigned long timerMultiplier = 1;
@@ -4253,19 +4298,41 @@ boolean HandleDropTarget(byte bankNum, byte switchHit) {
     }
   } else if (DropTargetMode[CurrentPlayer]>=DROP_TARGETS_JACKPOT) {
 
-    if (bankNum==DropTargetStage[CurrentPlayer]) {
+    if (DropTargetRoaming[CurrentPlayer] && bankNum == DropTargetStage[CurrentPlayer]) {
+      DropTargetRoaming[CurrentPlayer] = false;
+      DropTargetBanksCleared[CurrentPlayer] = 0;
+
+      if (bankNum != 0 && DropTargets1.GetStatus(false)) {
+        DropTargets1.ResetDropTargets(CurrentTime + 250, true);
+        DropTargetResetTime[0] = 0;
+      }
+      if (bankNum != 1 && DropTargets2.GetStatus(false)) {
+        DropTargets2.ResetDropTargets(CurrentTime + 500, true);
+        DropTargetResetTime[1] = 0;
+      }
+      if (bankNum != 2 && DropTargets3.GetStatus(false)) {
+        DropTargets3.ResetDropTargets(CurrentTime + 750, true);
+        DropTargetResetTime[2] = 0;
+      }
+    }
+
+    if (!DropTargetRoaming[CurrentPlayer] && bankNum==DropTargetStage[CurrentPlayer]) {
       AddToBonus(numTargetsDown);
       CurrentScores[CurrentPlayer] += PlayfieldMultiplier * 1000;
 
       boolean cleared = curBank->CheckIfBankCleared();
       if (cleared) {
         SpotReturnLane();
+        DropTargetBanksCleared[CurrentPlayer] += 1;
 
-        if (DropTargetStage[CurrentPlayer]<2) {
-          DropTargetStage[CurrentPlayer] += 1;
+        if (DropTargetBanksCleared[CurrentPlayer] < 3) {
+          DropTargetStage[CurrentPlayer] = (DropTargetStage[CurrentPlayer] + 1) % 3;
           DropTargetResetTime[bankNum] = 0;
         } else {
           DropTargetStage[CurrentPlayer] = 0;
+          DropTargetBanksCleared[CurrentPlayer] = 0;
+          DropTargetRoaming[CurrentPlayer] = true;
+          DropTargetRoamLastSwitch = CurrentTime;
           if (DropTargetMode[CurrentPlayer]==DROP_TARGETS_JACKPOT) {
             QueueNotification(SOUND_EFFECT_VP_JACKPOT, 10);
             FeaturesCompleted[CurrentPlayer] |= FEATURE_JACKPOT_AWARDED;
@@ -4311,7 +4378,10 @@ boolean HandleDropTarget(byte bankNum, byte switchHit) {
       CurrentScores[CurrentPlayer] += PlayfieldMultiplier * 250;
       PlaySoundEffect(SOUND_EFFECT_DROP_TARGET_HIT);
 
-      if (bankNum>DropTargetStage[CurrentPlayer]) {
+      byte stepsAhead = (bankNum + 3 - DropTargetStage[CurrentPlayer]) % 3;
+      if (!DropTargetRoaming[CurrentPlayer] &&
+          stepsAhead > 0 &&
+          (DropTargetBanksCleared[CurrentPlayer] + stepsAhead) < 3) {
         // Hit a bank ahead of stage: reset drops and stage
         if (DropTargets1.GetStatus(false)) DropTargets1.ResetDropTargets(CurrentTime + 1250, true);
         if (DropTargets2.GetStatus(false)) DropTargets2.ResetDropTargets(CurrentTime + 1500, true);
@@ -4320,6 +4390,13 @@ boolean HandleDropTarget(byte bankNum, byte switchHit) {
         DropTargetResetTime[1] = 0;
         DropTargetResetTime[2] = 0;
         DropTargetStage[CurrentPlayer] = 0;
+        DropTargetBanksCleared[CurrentPlayer] = 0;
+        DropTargetRoaming[CurrentPlayer] = true;
+        DropTargetRoamLastSwitch = CurrentTime;
+      } else if (curBank->CheckIfBankCleared()) {
+        curBank->ResetDropTargets(CurrentTime + 500, true);
+        DropTargetResetTime[bankNum] = 0;
+        PlaySoundEffect(SOUND_EFFECT_DROP_TARGET_RESET);
       }
     }
 
