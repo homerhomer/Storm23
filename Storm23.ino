@@ -231,6 +231,12 @@ byte SelfTestStateToCalloutMap[] = {
 #define SOUND_EFFECT_VP_JAILBREAK_MULTIBALL                       342
 #define SOUND_EFFECT_VP_OUTLANE                                   343
 #define SOUND_EFFECT_VP_EXTRA_BALL_LIT                            344
+#define SOUND_EFFECT_VP_DROP_TARGET_FRENZY_READY                  345
+#define SOUND_EFFECT_VP_SPINNER_FRENZY_READY                      346
+#define SOUND_EFFECT_VP_LOOP_MULTIBALL_READY                      347
+#define SOUND_EFFECT_VP_SPINNER_MULTIBALL_READY                   348
+#define SOUND_EFFECT_VP_STORM_MULTIBALL_READY                     349
+#define SOUND_EFFECT_VP_DROP_TARGET_JACKPOT                       350
 
 #define SOUND_EFFECT_RALLY_SONG_1                 500
 #define SOUND_EFFECT_RALLY_SONG_2                 501
@@ -435,6 +441,11 @@ boolean StormMultiballRunning;
 boolean StormMultiballMegaJackpotReady;
 boolean JailBreakMultiballRunning;
 boolean JailBreakJackpotReady;
+
+boolean IsAnyMultiballRunning() {
+  return LoopMultiballRunning || SpinnerMultiballRunning ||
+         StormMultiballRunning || JailBreakMultiballRunning;
+}
 
 unsigned int StandupHits[4];
 #define STANDUP_1             0x0001
@@ -2319,6 +2330,14 @@ unsigned long GetCalloutDurationMs(unsigned int soundEffectNum) {
     case SOUND_EFFECT_VP_SPINNER_MULTIBALL_START:
     case SOUND_EFFECT_VP_STORM_MULTIBALL_START:
       return 2600;
+    case SOUND_EFFECT_VP_DROP_TARGET_FRENZY_READY:
+    case SOUND_EFFECT_VP_SPINNER_FRENZY_READY:
+    case SOUND_EFFECT_VP_LOOP_MULTIBALL_READY:
+    case SOUND_EFFECT_VP_SPINNER_MULTIBALL_READY:
+    case SOUND_EFFECT_VP_STORM_MULTIBALL_READY:
+      return 1500;
+    case SOUND_EFFECT_VP_DROP_TARGET_JACKPOT:
+      return 2600;
     default:
       return CALLOUT_MIN_GAP_MS;
   }
@@ -3492,6 +3511,9 @@ int ManageGameMode() {
           StormMultiballReady[CurrentPlayer] = true;
           StormLampsLastChange = CurrentTime;
           StandupHits[CurrentPlayer] = STANDUP_1;
+          if (!IsAnyMultiballRunning()) {
+            QueueNotification(SOUND_EFFECT_VP_STORM_MULTIBALL_READY, 5);
+          }
           SetGameMode(GAME_MODE_UNSTRUCTURED_PLAY);
         }
         break;
@@ -4246,6 +4268,9 @@ boolean HandleDropTarget(byte bankNum, byte switchHit) {
           curBank->ResetDropTargets(CurrentTime + 500, true);
           DropTargetResetTime[bankNum] = 0;
           PlaySoundEffect(SOUND_EFFECT_DROP_TARGET_STAGE_COMPLETE);
+          if (DropTargetBanksCleared[CurrentPlayer] == 2 && !IsAnyMultiballRunning()) {
+            QueueNotification(SOUND_EFFECT_VP_DROP_TARGET_FRENZY_READY, 4);
+          }
         } else {
           FeaturesCompleted[CurrentPlayer] |= FEATURE_DROP_TARGET_FRENZY;
           CheckFeatureExtraBall();
@@ -4334,20 +4359,20 @@ boolean HandleDropTarget(byte bankNum, byte switchHit) {
           DropTargetRoaming[CurrentPlayer] = true;
           DropTargetRoamLastSwitch = CurrentTime;
           if (DropTargetMode[CurrentPlayer]==DROP_TARGETS_JACKPOT) {
-            QueueNotification(SOUND_EFFECT_VP_JACKPOT, 10);
+            QueueNotification(SOUND_EFFECT_VP_DROP_TARGET_JACKPOT, 10);
             FeaturesCompleted[CurrentPlayer] |= FEATURE_JACKPOT_AWARDED;
             StartScoreAnimation(PlayfieldMultiplier * DROP_TARGET_JACKPOT_VALUE);
             DropTargetMode[CurrentPlayer] += 1;
           } else if (DropTargetMode[CurrentPlayer]==DROP_TARGETS_DOUBLE_JACKPOT) {
-            QueueNotification(SOUND_EFFECT_VP_DOUBLE_JACKPOT, 10);
+            QueueNotification(SOUND_EFFECT_VP_DROP_TARGET_JACKPOT, 10);
             StartScoreAnimation(PlayfieldMultiplier * 2 * DROP_TARGET_JACKPOT_VALUE);
             DropTargetMode[CurrentPlayer] += 1;
           } else if (DropTargetMode[CurrentPlayer]==DROP_TARGETS_SUPER_JACKPOT) {
-            QueueNotification(SOUND_EFFECT_VP_SUPER_JACKPOT, 10);
+            QueueNotification(SOUND_EFFECT_VP_DROP_TARGET_JACKPOT, 10);
             StartScoreAnimation(PlayfieldMultiplier * 5 * DROP_TARGET_JACKPOT_VALUE);
             DropTargetMode[CurrentPlayer] += 1;
           } else if (DropTargetMode[CurrentPlayer]==DROP_TARGETS_MEGA_JACKPOT) {
-            QueueNotification(SOUND_EFFECT_VP_MEGA_JACKPOT, 10);
+            QueueNotification(SOUND_EFFECT_VP_DROP_TARGET_JACKPOT, 10);
             StartScoreAnimation(PlayfieldMultiplier * 10 * DROP_TARGET_JACKPOT_VALUE);
             DropTargetMode[CurrentPlayer] = 0;
           }
@@ -4445,7 +4470,12 @@ void HandleSpinnerMultiball() {
 
   if (PlayerLockStatus[CurrentPlayer] & LOCK_2_ENGAGED) {
     TotalSpins[CurrentPlayer] += 1;
-    ShowSpinsInDisplay(SpinnerMaxGoal[CurrentPlayer] - TotalSpins[CurrentPlayer]);
+    byte spinsRemaining = SpinnerMaxGoal[CurrentPlayer] - TotalSpins[CurrentPlayer];
+    ShowSpinsInDisplay(spinsRemaining);
+
+    if (spinsRemaining == 15 && !IsAnyMultiballRunning()) {
+      QueueNotification(SOUND_EFFECT_VP_SPINNER_MULTIBALL_READY, 5);
+    }
 
     if (TotalSpins[CurrentPlayer] == SpinnerMaxGoal[CurrentPlayer]) {
       FeaturesCompleted[CurrentPlayer] |= FEATURE_SPINNER_MULTIBALL;
@@ -4485,6 +4515,10 @@ void HandleLoopMultiball() {
   if (PlayerLockStatus[CurrentPlayer] & LOCK_1_ENGAGED) {
     LoopMultiballCounter += 1;
     LoopMultiballCountChangedTime = CurrentTime;
+
+    if (LoopMultiballCounter == (LoopMulitballGoal[CurrentPlayer] - 1) && !IsAnyMultiballRunning()) {
+      QueueNotification(SOUND_EFFECT_VP_LOOP_MULTIBALL_READY, 5);
+    }
 
     if (LoopMultiballCounter==LoopMulitballGoal[CurrentPlayer]) {
       FeaturesCompleted[CurrentPlayer] |= FEATURE_LOOP_MULTIBALL;
@@ -4534,6 +4568,9 @@ void HandleLoopSpinnerAlternation(byte switchHit) {
     if (switchHit==SW_LOOP) {
       LoopSpinnerAlternation += 1;
       PlaySoundEffect(SOUND_EFFECT_ALTERNATION_ADVANCE);
+      if (LoopSpinnerAlternation == (numAlternationsNeeded - 1) && !IsAnyMultiballRunning()) {
+        QueueNotification(SOUND_EFFECT_VP_SPINNER_FRENZY_READY, 4);
+      }
     }
   } else {
     // only way to advance is to hit the spinner
@@ -4541,6 +4578,9 @@ void HandleLoopSpinnerAlternation(byte switchHit) {
       LoopSpinnerAlternation += 1;
       PlaySoundEffect(SOUND_EFFECT_ALTERNATION_ADVANCE);
       SpinnerLitEndTime = CurrentTime + 5000;
+      if (LoopSpinnerAlternation == (numAlternationsNeeded - 1) && !IsAnyMultiballRunning()) {
+        QueueNotification(SOUND_EFFECT_VP_SPINNER_FRENZY_READY, 4);
+      }
     }
   }
 
