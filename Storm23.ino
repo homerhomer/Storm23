@@ -447,6 +447,16 @@ boolean IsAnyMultiballRunning() {
          StormMultiballRunning || JailBreakMultiballRunning;
 }
 
+extern boolean UpperLockSwitchState[2];
+extern unsigned long Saucer1ScheduledEject;
+extern unsigned long Saucer2ScheduledEject;
+boolean StormHasTwoBallsLocked() {
+  if (!StormMultiballRunning) return false;
+  return (NumberOfBallsLocked >= 2) ||
+  (UpperLockSwitchState[0] && UpperLockSwitchState[1]) ||
+  (Saucer1ScheduledEject != 0 && Saucer2ScheduledEject != 0);
+}
+
 unsigned int StandupHits[4];
 #define STANDUP_1             0x0001
 #define STANDUP_2             0x0002
@@ -3281,7 +3291,7 @@ int ManageGameMode() {
 
   boolean saucerHoldingBall = (Saucer1ScheduledEject != 0) || (Saucer2ScheduledEject != 0);
 
-  if (NumberOfBallsInPlay==1 && !saucerHoldingBall) {
+  if (NumberOfBallsInPlay==1 && !saucerHoldingBall && !StormHasTwoBallsLocked()) {
     // If we drop into single ball and no saucer is holding a ball, turn off any multiballs running
     if (LoopMultiballRunning || SpinnerMultiballRunning || StormMultiballRunning || JailBreakMultiballRunning) {
       if (StormMultiballRunning) {
@@ -3529,7 +3539,10 @@ int ManageGameMode() {
           if (DEBUG_MESSAGES) {
             Serial.write("Storm add a ball sequence\n");
           }
-          PlayBackgroundSong(SOUND_EFFECT_BACKGROUND_MULTIBALL);
+          if (!StormMultiballRunning) {
+            PlayBackgroundSong(SOUND_EFFECT_BACKGROUND_MULTIBALL);
+          }
+
 
           // Serve the third ball from the trough if available
           StormAddABallServed = AddABall(false, MultiballBallSave != 0);
@@ -3676,24 +3689,41 @@ int ManageGameMode() {
           } else {
             if (NumberOfBallsInPlay) NumberOfBallsInPlay -= 1;
             if (NumberOfBallsInPlay==0) {
-              // Flush any score animation still counting up before ending the ball
-              if (ScoreAdditionAnimationStartTime != 0) {
-                CurrentScores[CurrentPlayer] += ScoreAdditionAnimation;
-                ScoreAdditionAnimation = 0;
-                ScoreAdditionAnimationStartTime = 0;
-              }
-              ShowPlayerScores(0xFF, false, false);
-              ClearCalloutQueue();
-
-              // Play the dropping pitch shift when music is audible and the ball wasn't tilted
-              if (MusicVolume > 0 && NumTiltWarnings <= MaxTiltWarnings) {
-                BallDrainPitchDropActive = true;
-                BallDrainPitchDropStart = CurrentTime;
-                BallDrainPitchLastStep = 0; // Forces the first step on the very next loop
+              if (StormHasTwoBallsLocked() && NumTiltWarnings <= MaxTiltWarnings) {
+                Saucer1ScheduledEject = 0;
+                Saucer2ScheduledEject = 0;
+                MachineLocks = 0;
+                NumberOfBallsLocked = 0;
+                byte ballsInTrough = CountBallsInTrough();
+                NumberOfBallsInPlay = (TotalBallsLoaded > ballsInTrough) ? (TotalBallsLoaded - ballsInTrough) : 2;
+                EjectUnlockedBall(0);
+                EjectUnlockedBall(1);
+                Audio.StopSound(SOUND_EFFECT_SAUCER_HOLD);
+                if (GameMode == GAME_MODE_STORM_ADD_A_BALL) {
+                  SetGameMode(GAME_MODE_UNSTRUCTURED_PLAY);
+                }
+                BallTimeInTrough = 0;
+                returnState = MACHINE_STATE_NORMAL_GAMEPLAY;
               } else {
-                // Skip the pitch shift when muted or tilted and go straight to bonus
-                Audio.StopAllAudio();
-                returnState = MACHINE_STATE_COUNTDOWN_BONUS;
+                // Flush any score animation still counting up before ending the ball
+                if (ScoreAdditionAnimationStartTime != 0) {
+                  CurrentScores[CurrentPlayer] += ScoreAdditionAnimation;
+                  ScoreAdditionAnimation = 0;
+                  ScoreAdditionAnimationStartTime = 0;
+                }
+                ShowPlayerScores(0xFF, false, false);
+                ClearCalloutQueue();
+
+                // Play the dropping pitch shift when music is audible and the ball wasn't tilted
+                if (MusicVolume > 0 && NumTiltWarnings <= MaxTiltWarnings) {
+                  BallDrainPitchDropActive = true;
+                  BallDrainPitchDropStart = CurrentTime;
+                  BallDrainPitchLastStep = 0; // Forces the first step on the very next loop
+                } else {
+                  // Skip the pitch shift when muted or tilted and go straight to bonus
+                  Audio.StopAllAudio();
+                  returnState = MACHINE_STATE_COUNTDOWN_BONUS;
+                }
               }
             }
           }
