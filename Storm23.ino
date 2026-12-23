@@ -125,6 +125,10 @@ byte SelfTestStateToCalloutMap[] = {
 #define EEPROM_SPECIAL_SCORE_UL         144
 
 
+#define CALLOUT_QUEUE_SIZE 8
+#define CALLOUT_MIN_GAP_MS 2200
+#define JACKPOT_CALLOUT_DELAY_MS 600
+
 #define SOUND_EFFECT_NONE                               0
 #define SOUND_EFFECT_BONUS_ADD                          1
 #define SOUND_EFFECT_BONUS_COLLECT                      2
@@ -170,6 +174,7 @@ byte SelfTestStateToCalloutMap[] = {
 #define SOUND_EFFECT_BONUS_X_INCREASED                  42
 #define SOUND_EFFECT_PLAYFIELD_X_INCREASED              43
 #define SOUND_EFFECT_OUTLANE                            44
+#define SOUND_EFFECT_JACKPOT                            45
 
 #define SOUND_EFFECT_COIN_DROP_1                        100
 #define SOUND_EFFECT_COIN_DROP_2                        101
@@ -2312,8 +2317,6 @@ void PlaySoundEffect(unsigned int soundEffectNum) {
   Audio.PlaySound(soundEffectNum, AUDIO_PLAY_TYPE_WAV_TRIGGER);
 
 }
-#define CALLOUT_QUEUE_SIZE 8
-#define CALLOUT_MIN_GAP_MS 2200
 
 struct PendingCallout {
   unsigned int soundNum;
@@ -2359,9 +2362,25 @@ void ClearCalloutQueue() {
   NextCalloutAllowedTime = 0;
 }
 
+
+boolean IsJackpotCallout(unsigned int soundEffectNum) {
+  return soundEffectNum == SOUND_EFFECT_VP_JACKPOT ||
+  soundEffectNum == SOUND_EFFECT_VP_DOUBLE_JACKPOT ||
+  soundEffectNum == SOUND_EFFECT_VP_SUPER_JACKPOT ||
+  soundEffectNum == SOUND_EFFECT_VP_MEGA_JACKPOT ||
+  soundEffectNum == SOUND_EFFECT_VP_DROP_TARGET_JACKPOT;
+}
+
 void QueueNotification(unsigned int soundEffectNum, byte priority) {
   if (CalloutsVolume==0) return;
   if (SoundSelector<3 || SoundSelector==4 || SoundSelector==7 || SoundSelector==9) return;
+
+  if (IsJackpotCallout(soundEffectNum)) {
+    unsigned long earliest = CurrentTime + JACKPOT_CALLOUT_DELAY_MS;
+    if (NextCalloutAllowedTime < earliest) {
+      NextCalloutAllowedTime = earliest;
+    }
+  }
 
   if (CalloutQueueCount == 0 && CurrentTime >= NextCalloutAllowedTime) {
     Audio.QueuePrioritizedNotification(soundEffectNum, 0, priority, CurrentTime);
@@ -2375,6 +2394,7 @@ void QueueNotification(unsigned int soundEffectNum, byte priority) {
   CalloutQueue[tail].priority = priority;
   CalloutQueueCount += 1;
 }
+
 
 void UpdateCalloutQueue() {
   if (CalloutQueueCount == 0 || CurrentTime < NextCalloutAllowedTime) return;
@@ -4044,12 +4064,14 @@ void HandleSaucerDownSwitch(byte switchIndex) {
           // Add a ball & award Double Jackpot
           SetGameMode(GAME_MODE_STORM_ADD_A_BALL);
           StartScoreAnimation( PlayfieldMultiplier * 2 * STORM_MULTIBALL_JACKPOT_VALUE );
+          PlaySoundEffect(SOUND_EFFECT_JACKPOT);
           QueueNotification(SOUND_EFFECT_VP_DOUBLE_JACKPOT, 10);
         } else {
           // Score a Super Jackpot and open the 10-second Mega Jackpot window
           Saucer1ScheduledEject = CurrentTime + 10000;
           Saucer2ScheduledEject = CurrentTime + 10000;
           StartScoreAnimation( PlayfieldMultiplier * 5 * STORM_MULTIBALL_JACKPOT_VALUE );
+          PlaySoundEffect(SOUND_EFFECT_JACKPOT);
           QueueNotification(SOUND_EFFECT_VP_SUPER_JACKPOT, 10);
         }
       } else {
@@ -4057,6 +4079,7 @@ void HandleSaucerDownSwitch(byte switchIndex) {
         if (switchIndex==0) Saucer1ScheduledEject = CurrentTime + 15000;
         else if (switchIndex==1) Saucer2ScheduledEject = CurrentTime + 15000;
         PlaySoundEffect(SOUND_EFFECT_SAUCER_HOLD);
+        PlaySoundEffect(SOUND_EFFECT_JACKPOT);
         StartScoreAnimation( PlayfieldMultiplier * STORM_MULTIBALL_JACKPOT_VALUE );
         QueueNotification(SOUND_EFFECT_VP_JACKPOT, 10);
       }
@@ -4065,6 +4088,7 @@ void HandleSaucerDownSwitch(byte switchIndex) {
       LoopMultiballDoubleJackpotReady = false;
       Saucer1ScheduledEject = CurrentTime + 10000;
       StartScoreAnimation( ((unsigned long)LoopMulitballGoal[CurrentPlayer]) * PlayfieldMultiplier * 2 * LOOP_MULTIBALL_JACKPOT_VALUE );
+      PlaySoundEffect(SOUND_EFFECT_JACKPOT);
       QueueNotification(SOUND_EFFECT_VP_DOUBLE_JACKPOT, 10);
 
 
@@ -4086,11 +4110,13 @@ void HandleSaucerDownSwitch(byte switchIndex) {
       if (secondSaucerHitDuringHold) {
         // Second ball landed in the other saucer while first was holding: upgrade to Double Jackpot
         award *= 2;
+        PlaySoundEffect(SOUND_EFFECT_JACKPOT);
         QueueNotification(SOUND_EFFECT_VP_DOUBLE_JACKPOT, 10);
         Saucer1ScheduledEject = CurrentTime;
         Saucer2ScheduledEject = CurrentTime;
       } else {
         // First saucer hit: award regular Jackpot and hold 3s for a potential Double Jackpot
+        PlaySoundEffect(SOUND_EFFECT_JACKPOT);
         QueueNotification(SOUND_EFFECT_VP_JACKPOT, 10);
         if (switchIndex == 0) Saucer1ScheduledEject = CurrentTime + 3000;
         else Saucer2ScheduledEject = CurrentTime + 3000;
@@ -4252,6 +4278,7 @@ boolean HandleDropTarget(byte bankNum, byte switchHit) {
       // Check to see if all are cleared
       if (DropTargets1.CheckIfBankCleared() && DropTargets2.CheckIfBankCleared() && DropTargets3.CheckIfBankCleared()) {
         CurrentScores[CurrentPlayer] += PlayfieldMultiplier * 2 * DROP_TARGET_JACKPOT_VALUE;
+        PlaySoundEffect(SOUND_EFFECT_JACKPOT);
         QueueNotification(SOUND_EFFECT_VP_DOUBLE_JACKPOT, 6);
         FeaturesCompleted[CurrentPlayer] |= FEATURE_JACKPOT_AWARDED;
         DropTargetResetTime[0] = 2000 + CurrentTime;
@@ -4389,19 +4416,23 @@ boolean HandleDropTarget(byte bankNum, byte switchHit) {
           DropTargetRoaming[CurrentPlayer] = true;
           DropTargetRoamLastSwitch = CurrentTime;
           if (DropTargetMode[CurrentPlayer]==DROP_TARGETS_JACKPOT) {
+            PlaySoundEffect(SOUND_EFFECT_JACKPOT);
             QueueNotification(SOUND_EFFECT_VP_DROP_TARGET_JACKPOT, 10);
             FeaturesCompleted[CurrentPlayer] |= FEATURE_JACKPOT_AWARDED;
             StartScoreAnimation(PlayfieldMultiplier * DROP_TARGET_JACKPOT_VALUE);
             DropTargetMode[CurrentPlayer] += 1;
           } else if (DropTargetMode[CurrentPlayer]==DROP_TARGETS_DOUBLE_JACKPOT) {
+            PlaySoundEffect(SOUND_EFFECT_JACKPOT);
             QueueNotification(SOUND_EFFECT_VP_DROP_TARGET_JACKPOT, 10);
             StartScoreAnimation(PlayfieldMultiplier * 2 * DROP_TARGET_JACKPOT_VALUE);
             DropTargetMode[CurrentPlayer] += 1;
           } else if (DropTargetMode[CurrentPlayer]==DROP_TARGETS_SUPER_JACKPOT) {
+            PlaySoundEffect(SOUND_EFFECT_JACKPOT);
             QueueNotification(SOUND_EFFECT_VP_DROP_TARGET_JACKPOT, 10);
             StartScoreAnimation(PlayfieldMultiplier * 5 * DROP_TARGET_JACKPOT_VALUE);
             DropTargetMode[CurrentPlayer] += 1;
           } else if (DropTargetMode[CurrentPlayer]==DROP_TARGETS_MEGA_JACKPOT) {
+            PlaySoundEffect(SOUND_EFFECT_JACKPOT);
             QueueNotification(SOUND_EFFECT_VP_DROP_TARGET_JACKPOT, 10);
             StartScoreAnimation(PlayfieldMultiplier * 10 * DROP_TARGET_JACKPOT_VALUE);
             DropTargetMode[CurrentPlayer] = 0;
@@ -4574,6 +4605,7 @@ void HandleLoopMultiball() {
   } else if (LoopMultiballRunning) {
     if (LoopMultiballJackpotReady) {
       LoopMultiballJackpotReady = false;
+      PlaySoundEffect(SOUND_EFFECT_JACKPOT);
       if (Saucer1ScheduledEject) {
         QueueNotification(SOUND_EFFECT_VP_MEGA_JACKPOT, 10);
         StartScoreAnimation( ((unsigned long)LoopMulitballGoal[CurrentPlayer]) * PlayfieldMultiplier * 5 * LOOP_AND_SPINNER_JACKPOT_VALUE );
@@ -4904,6 +4936,7 @@ void HandleGamePlaySwitches(byte switchHit) {
             StormMultiballMegaJackpotReady = false;
             Saucer1ScheduledEject = CurrentTime; // <-- Kicks Saucer 1 immediately
             Saucer2ScheduledEject = CurrentTime; // <-- Kicks Saucer 2 immediately
+            PlaySoundEffect(SOUND_EFFECT_JACKPOT);
             QueueNotification(SOUND_EFFECT_VP_MEGA_JACKPOT, 10);
             StartScoreAnimation(PlayfieldMultiplier * 15 * STORM_MULTIBALL_JACKPOT_VALUE);
           }
