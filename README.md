@@ -1,154 +1,41 @@
-# Storm23  
-All new code that can run on Stern Lightning (1981)
+**Storm23+**contains custom rules, audio/callout controls, lamp/display logic, and lock bug fixes built on top of Storm23 (STORM_MAJOR_VERSION 2023, STORM_MINOR_VERSION 2). Because the original baseline Storm23 file was not attached alongside it, the list below catalogs the custom features, tuning, and explicitly marked fixes directly visible inside Storm23_6MalmO.ino rather than claiming an unverified line-by-line diff against an external repo.
   
-## How to build this for your machine  
-1) build or buy a board to interface an Arduino MEGA 2560 PRO with the MPU processor socket or J5 connector  
-2) get this code, put it in a Storm23 folder  
-3) update configuration in RPU_config.h to match your board type  
-4) compile/install code on the Arduino MEGA 2560 PRO
-5) Example audio files*:  https://drive.google.com/file/d/1mYQ0klncc1H2uyhFZB6mupIjTGjiKkT6/view?usp=sharing
+ • Lock resync guard (STEP 1 FIX). Pauses lock mismatch checks during active multiballs and re-syncs saucer locks after a 1-second discrepancy in single-ball play.
+• Multiball lock qualification guard (STEP 2 FIX). Qualifies standup locks silently during multiball instead of locking a ball or playing the ready callout right away.
+• Storm Multiball saucer hold fix. Keeps multiball active when two balls sit in the saucers and kicks both back out if the last loose ball drains.
+• Add-a-ball safety check. Checks that a ball is in the trough before serving and re-serves if the third ball drains immediately.
+• Display 4 self-test fix. Unmasks all digits on the credit, playfield, and ball-in-play display during display test.
+• Callout queue. Spaces out voice callouts with an 8-slot queue and a short delay before jackpot announcements.
+• Drain pitch drop. Slows and lowers the music pitch over 900 ms when the last ball drains (unless muted or tilted).
+• Music and sound updates. Restores the right background track after timed modes, delays player-add callouts until boot checks finish, and adds sounds for playfield X, outlanes, and extra ball.
+• Roaming drop-target banks. Cycles the lit drop-target bank every 3 seconds until hit, then locks the sequence in order.
+• Jackpot drop-target points. Awards 250 points times playfield X (plus 1 bonus) on earlier banks instead of zero points, and resets if hit out of order ahead of stage.
+• Spinner Multiball jackpots. Lights a jackpot every 15 spins, boosts jackpot value once playfield X hits 4x, and doubles it if a second ball lands during the 3-second saucer hold.
+• Storm Super and Mega Jackpots. Awards a 5x Super Jackpot on a double saucer lock with 3 balls in play and opens a 10-second loop window for a 15x Mega Jackpot.
+• Feature Extra Ball. Lights Extra Ball on a rotating center drop target after completing any 2 of 5 main features (outside tournament mode).
+• Frozen multiball timers. Pauses frenzy and playfield multiplier timers whenever more than one ball is in play.
+• Bonus X return lanes and countdown. Keeps completed return lanes lit for 3,000 points times playfield X until collected at the loop, and pulses the active Bonus X lamp during countdown.
+If you want, I can format this as release notes for players or a changelog for GitHub.
 
-     * Music by Karl Casey @ White Bat Audio
-  
-## More information
-http://pinballrefresh.com  
-  
-## Test / Audit / Settings from coin-door switch
-Tests (test number shown in Credits, Ball in Play is blank)  
-1 - Lamps  
-2 - Displays  
-3 - Solenoids  
-4 - Switches  
-5 - Sounds (not applicable)  
+can you make a bullet list of fixes and gameplay updates
 
-Settings & Audits (page number shown in Ball in Play, Credits is blank)  
-1 - Award Score 1  
-2 - Award Score 2  
-3 - Award Score 3  
-4 - High Score  
-5 - Credits  
-6 - Total Plays  
-7 - Total Replays  
-8 - High Score Beat  
-9 - Chute 2 Coins  
-10 - Chute 1 Coins  
-11 - Chute 3 Coins  
-12 - Reboot (All displays show 8007 (as in "BOOT"), and Credit/Reset button restarts)  
-13 - Coins per Credit for Chute 1  
-14 - Coins per Credit for Chute 2  
-15 - Coins per Credit for Chute 3  
-16 - Free Play  
-17 - Ball Save  
-18 - Sound Selector  
-19 - Music Volume  
-20 - Sound Effects Volume  
-21 - Callouts Volume  
-22 - Tournament Scoring  
-23 - Tilt Warnings  
-24 - Award Scores (0 = all extra balls, 7 = all specals)  
-25 - Number of Balls Per Game  
-26 - Scrolling Scores  
-27 - Extra Ball Award (for tournament scoring)  
-28 - Special Award (for tournament scoring)  
-29 - Credit/Reset hold time for restart (0=immediate, 1, 2, 3 seconds, or 99 for never)  
-30 - Sound Track 1 or 2  
-31 - Saucer Eject (1=light, 2=normal, 3=strong)  
-32 - Multiball Ball Save* (0, 5, 10, 15, 20 seconds)  
-33 - Spins to Start Spinner Multiball  
-  
-* Warning: because this machine lacks auto-plunge, multiball ball save will serve a ball into the   
-  shooter lane during the ball save period and the player will have no incentive to put that ball into   
-  play until they've drained the remaining balls.
 
-# Storm 23 Rules  
+**Fixes**
 
-## Multiballs
-Complete 5 standups (3-7) to qualify lock #1  
-Complete 2 & 2 (1, 2, 8, and 9) standups to qualify lock #2  
-Timers will not expire during any multiball  
-  
-### Multiball #1 (2 ball) -   
-	with lock #1 (left saucer), complete loop 3 times without engaging the upper playfield  
-	on 3rd completion, lock #1 is released. (number of completions increases with each multiball)  
-	playfield multiplier is increased by 2 for 30 seconds  
-	loop for jackpot / re/qualified with upper & lower alternation  
-	loop for triple jackpot during saucer hold  
-	top saucer for double jackpot - ejects after 10 seconds (requalify with loop)  
-	+ bonus x available on loop for each drop bank completed  
-  
-### Multiball #2 (2 ball) -   
-	with lock #2 (right saucer), get 50 spins to eject lock #2  
-	playfield multiplier is increased by 2 for 30 seconds  
-	spinner = 5k * playfield multiplier  
-	right saucer for double jackpot - ejects after 10 seconds (re/qualify with loop)  
- 	spinner = 10k * playfield multiplier during saucer hold  
-	+ bonus x available on loop for each drop bank completed  
+• Lock resync guard (STEP 1 FIX). Pauses lock mismatch checks during active multiballs and re-syncs saucer locks after a 1000 ms discrepancy in single-ball play.
+• Multiball lock qualification guard (STEP 2 FIX). Qualifies standup locks silently during multiball instead of locking a ball or playing the ready callout right away.
+• Storm Multiball saucer hold fix. Keeps multiball active when two balls sit in the saucers and kicks both back out if the last loose ball drains.
+• Add-a-ball trough check. Checks that a ball is in the trough before serving and re-serves if the third ball drains immediately.
+• Display 4 self-test fix. Unmasks all digits on the credit, playfield, and ball-in-play display during display test.
+• Outlane and extra ball audio. Adds sound effects and callouts for outlanes, extra ball awards, and playfield multiplier increases.
 
-### Multiball #3 (3 ball) -  
-	With 2 balls locked, hit strobing lamp to start multiball (moves between 9 standups) 
-	all drop targets reset  
-	playfield multiplier is increased by 3 for 45 seconds  
-	landing a saucer = jackpot (holds for 15 seconds)  
-	landing second saucer = super jackpot (holds for 15 seconds)  
-	if two balls are in play and both are in saucers -- add a ball  
-	all drops down during multiball = double jackpot  
-	two balls in saucers and loop = mega jackpot  
-	  
-### Jailbreak Multiball -  
-	Knocking a locked ball from saucer  
-	+ Playfield mulitplier for 60 seconds  
-	all standups lit  
-  
+**Gameplay Updates**
 
-## Modes  
-Timers add together if multiple modes are started at once  
-  
-### Drop Frenzy  
-	Finish bank 1, then 2, then 3 for drop frenzy  
-	30 seconds  
-	+1x playfield  
-	All drops worth 10k and reset 3 seconds after being hit  
-  
-### Drop Jackpot (after completing Drop Frenzy)  
-	After drop frenzy, drops reset   
-	Drop bank 1 has to be hit first. If any of the 1s drops are up, 2s and 3s give no points and reset after 5 seconds  
-	Once 1s are done, 2s can be done  
-	After 3s are completed, player gets a jackpot of 100k  
-  
-### Drop Double Jackpot (after completing Drop Jackpot)  
-	Same rules as drop jackpot except targets reset after 30 seconds and player must start over with 1s  
-  
-### Drop Super & Mega (as above, with less time)  
-  
-
-### Turnaround / Spinner Alternation (aka Spinner frenzy)  
-	Starts with turnaround (lights spinner)  
-	Spinner lights turnaround  
-	Alternate 3 times (6 hits) for spinner/turnaround frenzy  
-	2.5k per spin  
-	20k per turnaround  
-	30 seconds  
-	+1x playfield  
-  
-### Combos  
-	Left inlane - turnaround  
-	Left inlane - spinner  
-	Left inlane - 2s drop  
-	Left to right  
-	right inlane - turnaround  
-	right inlane - 1s drop  
-	right inlane - 2s drop  
-	right to left  
-
-  3 combos achieved = holdover bonus x  
-  6 combos achieved = holdover bonus  
-  8 combos achieved = double timers  
-  
-## Spinner Value  
-	Unlit = 100  
-	Lit = 1000  
-	Frenzy = 2500  
-	Spinner Multiball = 5000  
-	Spinner Multiball during saucer hold = 10000  
-  
-  
+• Roaming drop-target banks. Cycles the lit drop-target bank every 3000 ms until hit, then locks progression in order.
+• Jackpot drop-target scoring. Awards 250 points times playfield X (plus 1 bonus) on earlier banks instead of zero points, and resets if hit ahead of stage.
+• Spinner Multiball jackpots. Lights a jackpot every 15 spins, boosts jackpot value once playfield X hits 4x, and doubles it if a second ball lands during the 3000 ms saucer hold.
+• Storm Super and Mega Jackpots. Awards a 5x Super Jackpot on a double saucer lock with 3 balls in play and opens a 10000 ms loop window for a 15x Mega Jackpot.
+• Feature Extra Ball. Lights Extra Ball on a rotating center drop target after completing any 2 of 5 main features outside tournament scoring.
+• Frozen multiball timers. Pauses frenzy and playfield multiplier timers whenever more than one ball is in play.
+• Bonus X return lanes and countdown. Keeps completed return lanes lit for 3000 points times playfield X until collected at the loop, and pulses the active Bonus X lamp during countdown.
+• Callout queue and drain pitch drop. Spaces out voice callouts with an 8-slot queue, restores background music after timed modes, and drops music pitch over 900 ms when the last ball drains.
