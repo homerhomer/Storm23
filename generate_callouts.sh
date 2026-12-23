@@ -33,6 +33,8 @@
 #      ./callouts_from_spread_D-7NpN.sh --preview other.csv
 #      ./callouts_from_spread_D-7NpN.sh --audition
 #      ./callouts_from_spread_D-7NpN.sh --audition "Intruder alert! Intruder alert!"
+#      ./callouts_from_spread_D-7NpN.sh --delete
+#      ./callouts_from_spread_D-7NpN.sh --delete other.csv
 #
 # 5. Output:
 #      44.1 kHz, 16-bit stereo PCM WAV files with stripped metadata headers
@@ -42,8 +44,10 @@
 # ==============================================================================
 set -euo pipefail
 
-OUT_DIR="./wav_trigger_out"
+#OUT_DIR="./wav_trigger_out"
+OUT_DIR="."
 PREVIEW=0
+DELETE=0
 AUDITION=0
 AUDITION_TEXT="Intruder alert! Strike a lit target."
 INPUT_FILE="callouts.csv"
@@ -51,6 +55,10 @@ INPUT_SET=0
 
 while (( $# > 0 )); do
   case "$1" in
+    -d|--delete)
+      DELETE=1
+      shift
+      ;;
     --preview)
       PREVIEW=1
       shift
@@ -65,7 +73,7 @@ while (( $# > 0 )); do
       fi
       ;;
     -h|--help)
-      echo "Usage: $0 [--preview] [callouts.csv] | --audition [\"test phrase\"]"
+      echo "Usage: $0 [--preview|--delete] [callouts.csv] | --audition [\"test phrase\"]"
       exit 0
       ;;
     *)
@@ -118,7 +126,12 @@ declare -A VOICE_LABELS=(
   [15]="Klatt3 robot + 5.5 Hz analog clock warble"
 )
 
-for cmd in espeak-ng ffmpeg ffprobe python3; do
+required_cmds=(python3)
+if (( ! DELETE )); then
+  required_cmds+=(espeak-ng ffmpeg ffprobe)
+fi
+
+for cmd in "${required_cmds[@]}"; do
   if ! command -v "$cmd" >/dev/null 2>&1; then
     echo "Error: $cmd is required (on Arch: sudo pacman -S espeak-ng ffmpeg python)." >&2
     exit 1
@@ -208,6 +221,7 @@ PY
 }
 
 max_ms=0
+deleted_count=0
 
 while IFS=$'\x1f' read -r voice_num filename script_text; do
   if [[ -z "${VOICES[$voice_num]:-}" ]]; then
@@ -224,6 +238,18 @@ while IFS=$'\x1f' read -r voice_num filename script_text; do
   fi
 
   final_wav="$OUT_DIR/$filename"
+
+  if (( DELETE )); then
+    if [[ -f "$final_wav" ]]; then
+      rm -f -- "$final_wav"
+      printf 'Deleted %s\n' "$filename"
+      deleted_count=$(( deleted_count + 1 ))
+    else
+      printf 'Not found %s\n' "$filename"
+    fi
+    continue
+  fi
+
   render_callout "$voice_num" "$script_text" "$final_wav"
 
   dur_ms="$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$final_wav" | awk '{ printf "%d", ($1 * 1000) + 0.5 }')"
@@ -240,4 +266,13 @@ while IFS=$'\x1f' read -r voice_num filename script_text; do
   fi
 done < <(read_rows "$INPUT_FILE")
 
-printf '\nSuggested GetCalloutDurationMs() return value: %d\n' "$(( max_ms + 100 ))"
+if (( DELETE )); then
+  printf '\nDeleted %d file(s).\n' "$deleted_count"
+else
+  printf '\nSuggested GetCalloutDurationMs() return value: %d\n' "$(( max_ms + 100 ))"
+fi
+``` [0.1.2]
+
+<FollowUp>
+If you'd like me to add a **confirmation prompt** or **dry-run** option before deleting files, let me know and I can update the script.
+</FollowUp>
