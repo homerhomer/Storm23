@@ -79,14 +79,15 @@ boolean MachineStateChanged = true;
 #define MACHINE_STATE_ADJUST_SAUCER_EJECT         (MACHINE_STATE_TEST_DONE-16)
 #define MACHINE_STATE_ADJUST_MULTIBALL_BALL_SAVE  (MACHINE_STATE_TEST_DONE-17)
 #define MACHINE_STATE_ADJUST_SPINS_UNTIL_MB       (MACHINE_STATE_TEST_DONE-18)
-#define MACHINE_STATE_ADJUST_DONE                 (MACHINE_STATE_TEST_DONE-19)
+#define MACHINE_STATE_ADJUST_FEATURES_FOR_EB      (MACHINE_STATE_TEST_DONE-19)
+#define MACHINE_STATE_ADJUST_DONE                 (MACHINE_STATE_TEST_DONE-20)
 
 byte SelfTestStateToCalloutMap[] = {
   136, 137, 135, 134, 133, 140, 141, 142, 139, 143, 144, 145, 146, 147, 148, 149, 138, 150, 151, 152, // <- SelfTestAndAudit modes
   // Starting Storm23 specific modes
   153, 154, 155, 156, 157, 158, // Freeplay through Callouts volume
   159, 160, 161, 162, 163, 164, 165, // through special award
-  171, 172, 173, 174, 175, // Allow reset, sound track, saucer eject
+  171, 172, 173, 174, 175, 176, // Allow reset, sound track, saucer eject, mb ball save, spins until mb, features for eb
   0
 };
 
@@ -121,6 +122,7 @@ byte SelfTestStateToCalloutMap[] = {
 #define EEPROM_SAUCER_EJECT_BYTE        119
 #define EEPROM_MB_BALL_SAVE_BYTE        120
 #define EEPROM_SPINS_UNTIL_MB_BYTE      121
+#define EEPROM_FEATURES_FOR_EB_BYTE     122
 #define EEPROM_EXTRA_BALL_SCORE_UL      140
 #define EEPROM_SPECIAL_SCORE_UL         144
 
@@ -385,6 +387,7 @@ byte SoundTrackNum = 1;
 byte SaucerEjectStrength = 1;
 byte MultiballBallSave = 0;
 byte SpinsUntilMultiball = 75;
+byte FeaturesUntilExtraBall = 2;
 
 #define HOLDOVER_BONUS_X            0x01
 #define HOLDOVER_BONUS              0x02
@@ -617,6 +620,9 @@ void ReadStoredParameters() {
 
   SpinsUntilMultiball = ReadSetting(EEPROM_SPINS_UNTIL_MB_BYTE, 75);
   if ((SpinsUntilMultiball%25)!=0 || SpinsUntilMultiball>125) SpinsUntilMultiball = 75;
+
+  FeaturesUntilExtraBall = ReadSetting(EEPROM_FEATURES_FOR_EB_BYTE, 2);
+  if (FeaturesUntilExtraBall < 1 || FeaturesUntilExtraBall > 5) FeaturesUntilExtraBall = 2;
 
   ExtraBallValue = RPU_ReadULFromEEProm(EEPROM_EXTRA_BALL_SCORE_UL);
   if (ExtraBallValue % 1000 || ExtraBallValue > 2000000) ExtraBallValue = 250000;
@@ -1997,6 +2003,34 @@ int RunSelfTest(int curState, boolean curStateChanged) {
         Audio.PlaySound(SOUND_EFFECT_SELF_TEST_CPC_START+newCPC, AUDIO_PLAY_TYPE_WAV_TRIGGER, 10);
       }
     }
+
+    static byte lastSoundTestPress = 0;
+    static unsigned long lastSoundTestTime = 0;
+    static unsigned int soundTestIndex = SOUND_EFFECT_BONUS_ADD;
+    static unsigned int activeSoundTestId = 0;
+
+    if (curState == MACHINE_STATE_TEST_SOUNDS) {
+      byte btnDown = RPU_ReadSingleSwitchState(SW_CREDIT_RESET);
+      if (curStateChanged) {
+        soundTestIndex = SOUND_EFFECT_BONUS_ADD;
+        activeSoundTestId = 0;
+        lastSoundTestPress = btnDown;
+      } else if (btnDown && !lastSoundTestPress && (CurrentTime - lastSoundTestTime) > 200) {
+        lastSoundTestTime = CurrentTime;
+        activeSoundTestId = soundTestIndex;
+        byte vol = SoundEffectsVolume ? SoundEffectsVolume : 10;
+        Audio.StopAllAudio();
+        Audio.PlaySound(activeSoundTestId, AUDIO_PLAY_TYPE_WAV_TRIGGER, vol);
+        soundTestIndex += 1;
+        if (soundTestIndex > SOUND_EFFECT_JACKPOT) {
+          soundTestIndex = SOUND_EFFECT_BONUS_ADD;
+        }
+      }
+      if (activeSoundTestId) {
+        RPU_SetDisplay(0, activeSoundTestId, true);
+      }
+      lastSoundTestPress = btnDown;
+    }
   } else {
     byte curSwitch = RPU_PullFirstFromSwitchStack();
 
@@ -2145,6 +2179,12 @@ int RunSelfTest(int curState, boolean curStateChanged) {
           AdjustmentValues[4] = 125;
           CurrentAdjustmentByte = &SpinsUntilMultiball;
           CurrentAdjustmentStorageByte = EEPROM_SPINS_UNTIL_MB_BYTE;
+          break;
+        case MACHINE_STATE_ADJUST_FEATURES_FOR_EB:
+          AdjustmentValues[0] = 1;
+          AdjustmentValues[1] = 5;
+          CurrentAdjustmentByte = &FeaturesUntilExtraBall;
+          CurrentAdjustmentStorageByte = EEPROM_FEATURES_FOR_EB_BYTE;
           break;
         case MACHINE_STATE_ADJUST_DONE:
           returnState = MACHINE_STATE_ATTRACT;
@@ -5077,7 +5117,7 @@ void CheckFeatureExtraBall() {
   }
 
   byte completedCount = CountBits(FeaturesCompleted[CurrentPlayer] & ELIGIBLE_EB_FEATURES);
-  if (completedCount >= 2) {
+  if (completedCount >= FeaturesUntilExtraBall) {
     ExtraBallFeatureAwarded[CurrentPlayer] = true;
     ExtraBallLit[CurrentPlayer] = true;
     ExtraBallBank[CurrentPlayer] = 0;
