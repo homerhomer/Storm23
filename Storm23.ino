@@ -3033,10 +3033,10 @@ int InitNewBall(bool curStateChanged) {
     DropTargetRoamLastSwitch = 0;
     if (DropTargetMode[CurrentPlayer]==DROP_TARGETS_FRENZY) {
       DropTargetMode[CurrentPlayer] += 1;
-      DropTargetStage[CurrentPlayer] = 0;
-      DropTargetRoaming[CurrentPlayer] = true;
-      DropTargetBanksCleared[CurrentPlayer] = 0;
     }
+    DropTargetStage[CurrentPlayer] = 0;
+    DropTargetRoaming[CurrentPlayer] = true;
+    DropTargetBanksCleared[CurrentPlayer] = 0;
 
     // Reset Drop Targets
     DropTargets1.ResetDropTargets(CurrentTime + 100, true);
@@ -3169,7 +3169,6 @@ void UpdateDropTargets() {
   }
 
 
-
   // Hurry up for drops
   for (byte count=0; count<3; count++) {
     if (DropTargetResetTime[count]) {
@@ -3185,11 +3184,11 @@ void UpdateDropTargets() {
           if (timeUntilNext<50) timeUntilNext = 50;
           DropTargetHurryTime[count] = CurrentTime + timeUntilNext;
           DropTargetHurryLamp[count] ^= 1;
-          //          if (DropTargetHurryLamp[count]) PlaySoundEffect(SOUND_EFFECT_DROP_TARGET_HURRY);
         }
       }
     }
   }
+
 }
 
 
@@ -4417,23 +4416,23 @@ boolean HandleDropTarget(byte bankNum, byte switchHit) {
           DropTargetRoamLastSwitch = CurrentTime;
           if (DropTargetMode[CurrentPlayer]==DROP_TARGETS_JACKPOT) {
             PlaySoundEffect(SOUND_EFFECT_JACKPOT);
-            QueueNotification(SOUND_EFFECT_VP_DROP_TARGET_JACKPOT, 10);
+            QueueNotification(SOUND_EFFECT_VP_JACKPOT, 10);
             FeaturesCompleted[CurrentPlayer] |= FEATURE_JACKPOT_AWARDED;
             StartScoreAnimation(PlayfieldMultiplier * DROP_TARGET_JACKPOT_VALUE);
             DropTargetMode[CurrentPlayer] += 1;
           } else if (DropTargetMode[CurrentPlayer]==DROP_TARGETS_DOUBLE_JACKPOT) {
             PlaySoundEffect(SOUND_EFFECT_JACKPOT);
-            QueueNotification(SOUND_EFFECT_VP_DROP_TARGET_JACKPOT, 10);
+            QueueNotification(SOUND_EFFECT_VP_DOUBLE_JACKPOT, 10);
             StartScoreAnimation(PlayfieldMultiplier * 2 * DROP_TARGET_JACKPOT_VALUE);
             DropTargetMode[CurrentPlayer] += 1;
           } else if (DropTargetMode[CurrentPlayer]==DROP_TARGETS_SUPER_JACKPOT) {
             PlaySoundEffect(SOUND_EFFECT_JACKPOT);
-            QueueNotification(SOUND_EFFECT_VP_DROP_TARGET_JACKPOT, 10);
+            QueueNotification(SOUND_EFFECT_VP_SUPER_JACKPOT, 10);
             StartScoreAnimation(PlayfieldMultiplier * 5 * DROP_TARGET_JACKPOT_VALUE);
             DropTargetMode[CurrentPlayer] += 1;
           } else if (DropTargetMode[CurrentPlayer]==DROP_TARGETS_MEGA_JACKPOT) {
             PlaySoundEffect(SOUND_EFFECT_JACKPOT);
-            QueueNotification(SOUND_EFFECT_VP_DROP_TARGET_JACKPOT, 10);
+            QueueNotification(SOUND_EFFECT_VP_MEGA_JACKPOT, 10);
             StartScoreAnimation(PlayfieldMultiplier * 10 * DROP_TARGET_JACKPOT_VALUE);
             DropTargetMode[CurrentPlayer] = 0;
           }
@@ -4458,36 +4457,32 @@ boolean HandleDropTarget(byte bankNum, byte switchHit) {
         }
       }
 
-    } else {
-      // Bank is below current stage: award build points & bonus instead of nothing
-      AddToBonus(1);
-      CurrentScores[CurrentPlayer] += PlayfieldMultiplier * 250;
-      PlaySoundEffect(SOUND_EFFECT_DROP_TARGET_HIT);
 
+    } else {
+      PlaySoundEffect(SOUND_EFFECT_DROP_TARGET_NO_POINTS);
       byte stepsAhead = (bankNum + 3 - DropTargetStage[CurrentPlayer]) % 3;
       if (!DropTargetRoaming[CurrentPlayer] &&
-          stepsAhead > 0 &&
-          (DropTargetBanksCleared[CurrentPlayer] + stepsAhead) < 3) {
-        // Hit a bank ahead of stage: reset drops and stage
+        stepsAhead > 0 &&
+        (DropTargetBanksCleared[CurrentPlayer] + stepsAhead) < 3) {
+        // Reset drops, stage, and restart roaming
         if (DropTargets1.GetStatus(false)) DropTargets1.ResetDropTargets(CurrentTime + 1250, true);
         if (DropTargets2.GetStatus(false)) DropTargets2.ResetDropTargets(CurrentTime + 1500, true);
         if (DropTargets3.GetStatus(false)) DropTargets3.ResetDropTargets(CurrentTime + 1750, true);
         DropTargetResetTime[0] = 0;
         DropTargetResetTime[1] = 0;
-        DropTargetResetTime[2] = 0;
-        DropTargetStage[CurrentPlayer] = 0;
-        DropTargetBanksCleared[CurrentPlayer] = 0;
-        DropTargetRoaming[CurrentPlayer] = true;
-        DropTargetRoamLastSwitch = CurrentTime;
-      } else if (curBank->CheckIfBankCleared()) {
-        curBank->ResetDropTargets(CurrentTime + 500, true);
-        DropTargetResetTime[bankNum] = 0;
-        PlaySoundEffect(SOUND_EFFECT_DROP_TARGET_RESET);
-      }
+      DropTargetResetTime[2] = 0;
+      DropTargetStage[CurrentPlayer] = 0;
+      DropTargetBanksCleared[CurrentPlayer] = 0;
+      DropTargetRoaming[CurrentPlayer] = true;
+      DropTargetRoamLastSwitch = CurrentTime;
+        } else if (curBank->CheckIfBankCleared()) {
+          curBank->ResetDropTargets(CurrentTime + 500, true);
+          DropTargetResetTime[bankNum] = 0;
+          PlaySoundEffect(SOUND_EFFECT_DROP_TARGET_RESET);
+        }
     }
-
-
   }
+
 
   return true;
 }
@@ -4607,7 +4602,7 @@ void HandleLoopMultiball() {
       LoopMultiballJackpotReady = false;
       PlaySoundEffect(SOUND_EFFECT_JACKPOT);
       if (Saucer1ScheduledEject) {
-        QueueNotification(SOUND_EFFECT_VP_MEGA_JACKPOT, 10);
+        QueueNotification(SOUND_EFFECT_VP_SUPER_JACKPOT, 10);
         StartScoreAnimation( ((unsigned long)LoopMulitballGoal[CurrentPlayer]) * PlayfieldMultiplier * 5 * LOOP_AND_SPINNER_JACKPOT_VALUE );
       } else {
         QueueNotification(SOUND_EFFECT_VP_JACKPOT, 9);
