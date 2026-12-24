@@ -3033,10 +3033,13 @@ int InitNewBall(bool curStateChanged) {
     DropTargetRoamLastSwitch = 0;
     if (DropTargetMode[CurrentPlayer]==DROP_TARGETS_FRENZY) {
       DropTargetMode[CurrentPlayer] += 1;
+      DropTargetStage[CurrentPlayer] = 0;
+      DropTargetRoaming[CurrentPlayer] = true;
+      DropTargetBanksCleared[CurrentPlayer] = 0;
+    } else if (DropTargetBanksCleared[CurrentPlayer] == 0) {
+      DropTargetStage[CurrentPlayer] = 0;
+      DropTargetRoaming[CurrentPlayer] = true;
     }
-    DropTargetStage[CurrentPlayer] = 0;
-    DropTargetRoaming[CurrentPlayer] = true;
-    DropTargetBanksCleared[CurrentPlayer] = 0;
 
     // Reset Drop Targets
     DropTargets1.ResetDropTargets(CurrentTime + 100, true);
@@ -3506,6 +3509,7 @@ int ManageGameMode() {
             Serial.write(buf);
           }
           SetGameMode(GAME_MODE_UNSTRUCTURED_PLAY);
+          RestoreBackgroundSong();
         }
         break;
       case GAME_MODE_LOCK_SEQUENCE_2:
