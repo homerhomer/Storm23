@@ -35,8 +35,8 @@
 //    ball missing with 4 player reverts to 1 player game?
 //
 
-#define STORM_MAJOR_VERSION  2023
-#define STORM_MINOR_VERSION  2
+#define STORM_MAJOR_VERSION  2026
+#define STORM_MINOR_VERSION  1
 #define DEBUG_MESSAGES  0
 
 
