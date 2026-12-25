@@ -35,8 +35,8 @@
 //    ball missing with 4 player reverts to 1 player game?
 //
 
-#define STORM_MAJOR_VERSION  2026
-#define STORM_MINOR_VERSION  1
+#define STORM_MAJOR_VERSION  2023
+#define STORM_MINOR_VERSION  2
 #define DEBUG_MESSAGES  0
 
 
@@ -543,7 +543,7 @@ DropTargetBank DropTargets3(3, 1, DROP_TARGET_TYPE_STRN_1, 8);
 #define LOOP_AND_SPINNER_JACKPOT_VALUE        10000
 #define STORM_MULTIBALL_JACKPOT_VALUE         20000
 #define LOOP_MULTIBALL_JACKPOT_VALUE          10000
-#define SPINNER_MULTIBALL_JACKPOT_VALUE       25000
+#define SPINNER_MULTIBALL_JACKPOT_VALUE       37500
 
 
 /******************************************************
@@ -625,7 +625,7 @@ void ReadStoredParameters() {
   if (FeaturesUntilExtraBall < 1 || FeaturesUntilExtraBall > 5) FeaturesUntilExtraBall = 2;
 
   ExtraBallValue = RPU_ReadULFromEEProm(EEPROM_EXTRA_BALL_SCORE_UL);
-  if (ExtraBallValue % 1000 || ExtraBallValue > 2000000) ExtraBallValue = 250000;
+  if (ExtraBallValue % 1000 || ExtraBallValue > 100000) ExtraBallValue = 20000;
 
   SpecialValue = RPU_ReadULFromEEProm(EEPROM_SPECIAL_SCORE_UL);
   if (SpecialValue % 1000 || SpecialValue > 100000) SpecialValue = 40000;
@@ -3232,6 +3232,7 @@ void UpdateDropTargets() {
     }
   }
 
+
 }
 
 
@@ -4122,9 +4123,8 @@ void HandleSaucerDownSwitch(byte switchIndex) {
         if (switchIndex==0) Saucer1ScheduledEject = CurrentTime + 15000;
         else if (switchIndex==1) Saucer2ScheduledEject = CurrentTime + 15000;
         PlaySoundEffect(SOUND_EFFECT_SAUCER_HOLD);
-        PlaySoundEffect(SOUND_EFFECT_JACKPOT);
-        StartScoreAnimation( PlayfieldMultiplier * STORM_MULTIBALL_JACKPOT_VALUE );
-        QueueNotification(SOUND_EFFECT_VP_JACKPOT, 10);
+        StartScoreAnimation( PlayfieldMultiplier * 2 * STORM_MULTIBALL_JACKPOT_VALUE );
+        QueueNotification(SOUND_EFFECT_VP_DOUBLE_JACKPOT, 10);
       }
     } else if (LoopMultiballRunning && switchIndex==0 && LoopMultiballDoubleJackpotReady) {
       // During loop multiball, the top saucer can award a jackpot
@@ -4161,8 +4161,8 @@ void HandleSaucerDownSwitch(byte switchIndex) {
         // First saucer hit: award regular Jackpot and hold 3s for a potential Double Jackpot
         PlaySoundEffect(SOUND_EFFECT_JACKPOT);
         QueueNotification(SOUND_EFFECT_VP_JACKPOT, 10);
-        if (switchIndex == 0) Saucer1ScheduledEject = CurrentTime + 3000;
-        else Saucer2ScheduledEject = CurrentTime + 3000;
+        if (switchIndex == 0) Saucer1ScheduledEject = CurrentTime + 10000;
+        else Saucer2ScheduledEject = CurrentTime + 10000;
       }
 
       StartScoreAnimation(award);
@@ -4317,7 +4317,7 @@ boolean HandleDropTarget(byte bankNum, byte switchHit) {
     CurrentScores[CurrentPlayer] += PlayfieldMultiplier * 1000;
     boolean cleared = curBank->CheckIfBankCleared();
     if (cleared) {
-      SpotReturnLane();
+      if (BonusXIncreaseAvailable[CurrentPlayer]<4) BonusXIncreaseAvailable[CurrentPlayer] += 1;
       // Check to see if all are cleared
       if (DropTargets1.CheckIfBankCleared() && DropTargets2.CheckIfBankCleared() && DropTargets3.CheckIfBankCleared()) {
         CurrentScores[CurrentPlayer] += PlayfieldMultiplier * 2 * DROP_TARGET_JACKPOT_VALUE;
@@ -4335,6 +4335,7 @@ boolean HandleDropTarget(byte bankNum, byte switchHit) {
     } else {
       PlaySoundEffect(SOUND_EFFECT_DROP_TARGET_STORM_HIT);
     }
+
 
   } else if (DropTargetMode[CurrentPlayer]==DROP_TARGETS_IN_ORDER) {
     AddToBonus(numTargetsDown);
@@ -4360,7 +4361,7 @@ boolean HandleDropTarget(byte bankNum, byte switchHit) {
 
     boolean cleared = curBank->CheckIfBankCleared();
     if (cleared) {
-      SpotReturnLane();
+      if (LoopMultiballRunning || SpinnerMultiballRunning) { if (BonusXIncreaseAvailable[CurrentPlayer]<4) BonusXIncreaseAvailable[CurrentPlayer] += 1; } else SpotReturnLane();
       if (!DropTargetRoaming[CurrentPlayer] && bankNum==DropTargetStage[CurrentPlayer]) {
         DropTargetBanksCleared[CurrentPlayer] += 1;
         if (DropTargetBanksCleared[CurrentPlayer] < 3) {
@@ -4412,7 +4413,7 @@ boolean HandleDropTarget(byte bankNum, byte switchHit) {
     CurrentScores[CurrentPlayer] += PlayfieldMultiplier * 2500;
     boolean cleared = curBank->CheckIfBankCleared();
     if (cleared) {
-      SpotReturnLane();
+      if (LoopMultiballRunning || SpinnerMultiballRunning) { if (BonusXIncreaseAvailable[CurrentPlayer]<4) BonusXIncreaseAvailable[CurrentPlayer] += 1; } else SpotReturnLane();
       curBank->ResetDropTargets(CurrentTime + 500, true);
       DropTargetResetTime[bankNum] = 0;
       PlaySoundEffect(SOUND_EFFECT_DROP_TARGET_RESET);
@@ -4447,7 +4448,7 @@ boolean HandleDropTarget(byte bankNum, byte switchHit) {
 
       boolean cleared = curBank->CheckIfBankCleared();
       if (cleared) {
-        SpotReturnLane();
+        if (LoopMultiballRunning || SpinnerMultiballRunning) { if (BonusXIncreaseAvailable[CurrentPlayer]<4) BonusXIncreaseAvailable[CurrentPlayer] += 1; } else SpotReturnLane();
         DropTargetBanksCleared[CurrentPlayer] += 1;
 
         if (DropTargetBanksCleared[CurrentPlayer] < 3) {
@@ -4493,39 +4494,36 @@ boolean HandleDropTarget(byte bankNum, byte switchHit) {
         PlaySoundEffect(SOUND_EFFECT_DROP_TARGET_HIT);
 
         if (DropTargetMode[CurrentPlayer]>DROP_TARGETS_JACKPOT) {
-          unsigned long resetTime = 20000;
+          unsigned long resetTime = 20000; // DROP_TARGETS_DOUBLE_JACKPOT
           if (DropTargetMode[CurrentPlayer]==DROP_TARGETS_SUPER_JACKPOT) resetTime = 15000;
           else if (DropTargetMode[CurrentPlayer]==DROP_TARGETS_MEGA_JACKPOT) resetTime = 10000;
 
           DropTargetResetTime[bankNum] = CurrentTime + resetTime;
         }
-      }
 
+
+      }
 
     } else {
       PlaySoundEffect(SOUND_EFFECT_DROP_TARGET_NO_POINTS);
       byte stepsAhead = (bankNum + 3 - DropTargetStage[CurrentPlayer]) % 3;
       if (!DropTargetRoaming[CurrentPlayer] &&
-        stepsAhead > 0 &&
-        (DropTargetBanksCleared[CurrentPlayer] + stepsAhead) < 3) {
-        // Reset drops, stage, and restart roaming
+          stepsAhead > 0 &&
+          (DropTargetBanksCleared[CurrentPlayer] + stepsAhead) < 3) {
         if (DropTargets1.GetStatus(false)) DropTargets1.ResetDropTargets(CurrentTime + 1250, true);
         if (DropTargets2.GetStatus(false)) DropTargets2.ResetDropTargets(CurrentTime + 1500, true);
         if (DropTargets3.GetStatus(false)) DropTargets3.ResetDropTargets(CurrentTime + 1750, true);
         DropTargetResetTime[0] = 0;
         DropTargetResetTime[1] = 0;
-      DropTargetResetTime[2] = 0;
-      DropTargetStage[CurrentPlayer] = 0;
-      DropTargetBanksCleared[CurrentPlayer] = 0;
-      DropTargetRoaming[CurrentPlayer] = true;
-      DropTargetRoamLastSwitch = CurrentTime;
-        } else if (curBank->CheckIfBankCleared()) {
-          curBank->ResetDropTargets(CurrentTime + 500, true);
-          DropTargetResetTime[bankNum] = 0;
-          PlaySoundEffect(SOUND_EFFECT_DROP_TARGET_RESET);
-        }
+        DropTargetResetTime[2] = 0;
+        DropTargetStage[CurrentPlayer] = 0;
+        DropTargetBanksCleared[CurrentPlayer] = 0;
+        DropTargetRoaming[CurrentPlayer] = true;
+        DropTargetRoamLastSwitch = CurrentTime;
+      }
     }
   }
+
 
 
   return true;
@@ -4533,65 +4531,21 @@ boolean HandleDropTarget(byte bankNum, byte switchHit) {
 
 
 void HandleSpinnerMultiball() {
-  if (SpinnerMultiballRunning) {
-    TotalSpins[CurrentPlayer] += 1;
-
-    // Ensure base value is initialized if 0
-    if (SpinnerMultiballJackpotValue == 0) {
-      SpinnerMultiballJackpotValue = SPINNER_MULTIBALL_JACKPOT_VALUE;
-    }
-
-    if ((TotalSpins[CurrentPlayer] % 15) == 0) {
-      SpinnerMultiballJackpotReady = true;
-      SpinsLastSetTime = 0; // Clear spin countdown once Jackpot is lit
-
-      if (PlayfieldMultiplier < 4) {
-        PlayfieldMultiplier += 1;
-        PlaySoundEffect(SOUND_EFFECT_PLAYFIELD_X_INCREASED);
-      } else {
-        // Already at 4x max: boost the base Jackpot value by 10,000 per 15-spin cycle
-        SpinnerMultiballJackpotValue += 10000;
-        PlaySoundEffect(SOUND_EFFECT_SPINNER_MAX);
-      }
-    } else {
-      // Once at 4x max, keep boosting the Jackpot value on every spin
-      if (PlayfieldMultiplier >= 4) {
-        SpinnerMultiballJackpotValue += 500;
-      }
-
-      // Show remaining spins on the playfield display until the Jackpot is lit
-      if (!SpinnerMultiballJackpotReady) {
-        byte spinsToJackpot = 15 - (TotalSpins[CurrentPlayer] % 15);
-        ShowSpinsInDisplay(spinsToJackpot);
-      }
-    }
-    return;
-  }
-
   if (PlayerLockStatus[CurrentPlayer] & LOCK_2_ENGAGED) {
     TotalSpins[CurrentPlayer] += 1;
-    byte spinsRemaining = SpinnerMaxGoal[CurrentPlayer] - TotalSpins[CurrentPlayer];
-    ShowSpinsInDisplay(spinsRemaining);
-
-    if (spinsRemaining == 15 && !IsAnyMultiballRunning()) {
-      QueueNotification(SOUND_EFFECT_VP_SPINNER_MULTIBALL_READY, 5);
-    }
+    ShowSpinsInDisplay(SpinnerMaxGoal[CurrentPlayer] - TotalSpins[CurrentPlayer]);
 
     if (TotalSpins[CurrentPlayer] == SpinnerMaxGoal[CurrentPlayer]) {
       FeaturesCompleted[CurrentPlayer] |= FEATURE_SPINNER_MULTIBALL;
       CheckFeatureExtraBall();
-      SpinsLastSetTime = 0; // Clear spin countdown immediately when multiball starts
+      SpinsLastSetTime = 0;
       TotalSpins[CurrentPlayer] = 0;
-      SpinnerMultiballJackpotValue = SPINNER_MULTIBALL_JACKPOT_VALUE;
       SpinnerMultiballDoubleJackpotReady = false;
       if (SpinnerMaxGoal[CurrentPlayer] < 226) SpinnerMaxGoal[CurrentPlayer] += 25;
       QueueNotification(SOUND_EFFECT_VP_SPINNER_MULTIBALL_START, 10);
 
-      // Keep current PlayfieldMultiplier and add 30 seconds to the frozen timer (just like Loop Multiball)
-      unsigned long duration = 30000;
-      if (HoldoverAwards[CurrentPlayer] & HOLDOVER_TIMER_MULTIPLIER) duration *= 2;
-      if (PlayfieldMultiplierExpiration) PlayfieldMultiplierExpiration += duration;
-      else PlayfieldMultiplierExpiration = CurrentTime + duration;
+      IncreasePlayfieldMultiplier(15000);
+      IncreasePlayfieldMultiplier(15000);
 
       ReleaseLockedBall(1);
 
@@ -4599,11 +4553,10 @@ void HandleSpinnerMultiball() {
       StandupHits[CurrentPlayer] &= ~STANDUPS_FOR_LOCK_2;
 
       SpinnerMultiballRunning = true;
-
       if (MultiballBallSave) {
         BallSaveEndTime = CurrentTime + ((unsigned long)BallSaveNumSeconds) * 1000;
       }
-      SpinnerMultiballJackpotReady = false;
+      SpinnerMultiballJackpotReady = true;
       PlayBackgroundSong(SOUND_EFFECT_BACKGROUND_MULTIBALL);
     }
   }
@@ -4646,8 +4599,8 @@ void HandleLoopMultiball() {
       LoopMultiballJackpotReady = false;
       PlaySoundEffect(SOUND_EFFECT_JACKPOT);
       if (Saucer1ScheduledEject) {
-        QueueNotification(SOUND_EFFECT_VP_SUPER_JACKPOT, 10);
-        StartScoreAnimation( ((unsigned long)LoopMulitballGoal[CurrentPlayer]) * PlayfieldMultiplier * 5 * LOOP_AND_SPINNER_JACKPOT_VALUE );
+        QueueNotification(SOUND_EFFECT_VP_MEGA_JACKPOT, 10);
+        StartScoreAnimation( ((unsigned long)LoopMulitballGoal[CurrentPlayer]) * PlayfieldMultiplier * 10 * LOOP_AND_SPINNER_JACKPOT_VALUE );
       } else {
         QueueNotification(SOUND_EFFECT_VP_JACKPOT, 9);
         FeaturesCompleted[CurrentPlayer] |= FEATURE_JACKPOT_AWARDED;
@@ -4970,6 +4923,7 @@ void HandleGamePlaySwitches(byte switchHit) {
         HandleLoopMultiball();
         HandleLoopSpinnerAlternation(SW_LOOP);
         if (LoopMultiballRunning) LoopMultiballDoubleJackpotReady = true;
+        if (SpinnerMultiballRunning) SpinnerMultiballJackpotReady = true;
         if (StormMultiballRunning && StormMultiballMegaJackpotReady) {
           if (Saucer1ScheduledEject && Saucer2ScheduledEject) {
             StormMultiballMegaJackpotReady = false;
@@ -4977,7 +4931,7 @@ void HandleGamePlaySwitches(byte switchHit) {
             Saucer2ScheduledEject = CurrentTime; // <-- Kicks Saucer 2 immediately
             PlaySoundEffect(SOUND_EFFECT_JACKPOT);
             QueueNotification(SOUND_EFFECT_VP_MEGA_JACKPOT, 10);
-            StartScoreAnimation(PlayfieldMultiplier * 15 * STORM_MULTIBALL_JACKPOT_VALUE);
+            StartScoreAnimation(PlayfieldMultiplier * 10 * STORM_MULTIBALL_JACKPOT_VALUE);
           }
         }
         if (BonusXIncreaseAvailable[CurrentPlayer]) {
@@ -5008,7 +4962,11 @@ void HandleGamePlaySwitches(byte switchHit) {
       HandleLoopSpinnerAlternation(SW_SPINNER);
       if (LastLeftInlane) AwardCombo(COMBO_LEFT_TO_SPINNER);
       if (SpinnerMultiballRunning) {
-        CurrentScores[CurrentPlayer] += 1000 * PlayfieldMultiplier;
+        if (Saucer2ScheduledEject == 0) {
+          CurrentScores[CurrentPlayer] += 5000 * PlayfieldMultiplier;
+        } else {
+          CurrentScores[CurrentPlayer] += 10000 * PlayfieldMultiplier;
+        }
         PlaySoundEffect(SOUND_EFFECT_SPINNER_MAX);
       } else if (SpinnerFrenzyEndTime) {
         CurrentScores[CurrentPlayer] += 2500 * PlayfieldMultiplier;
@@ -5101,7 +5059,7 @@ void HandleGamePlaySwitches(byte switchHit) {
         QueueNotification(SOUND_EFFECT_VP_OUTLANE, 6);
       }
       if (BallSaveEndTime) BallSaveEndTime += 3000;
-      CurrentScores[CurrentPlayer] += PlayfieldMultiplier * 10000;
+      CurrentScores[CurrentPlayer] += PlayfieldMultiplier * 5000;
     LastSwitchHitTime = CurrentTime;
     if (BallFirstSwitchHitTime == 0) BallFirstSwitchHitTime = CurrentTime;
     break;
