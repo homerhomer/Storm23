@@ -98,6 +98,8 @@ byte SelfTestStateToCalloutMap[] = {
 #define GAME_MODE_LOCK_SEQUENCE_1                   3
 #define GAME_MODE_LOCK_SEQUENCE_2                   4
 #define GAME_MODE_STORM_ADD_A_BALL                  5
+#define GAME_MODE_WIZARD                            6
+#define GAME_MODE_WIZARD_SERVE                      7
 
 
 #define EEPROM_BALL_SAVE_BYTE           100
@@ -244,6 +246,9 @@ byte SelfTestStateToCalloutMap[] = {
 #define SOUND_EFFECT_VP_SPINNER_MULTIBALL_READY                   348
 #define SOUND_EFFECT_VP_STORM_MULTIBALL_READY                     349
 #define SOUND_EFFECT_VP_DROP_TARGET_JACKPOT                       350
+#define SOUND_EFFECT_VP_WIZARD_MODE_READY                         351
+#define SOUND_EFFECT_VP_WIZARD_MODE_SERVE                         352
+#define SOUND_EFFECT_VP_WIZARD_MODE_START                         353
 
 #define SOUND_EFFECT_RALLY_SONG_1                 500
 #define SOUND_EFFECT_RALLY_SONG_2                 501
@@ -256,6 +261,7 @@ byte SelfTestStateToCalloutMap[] = {
 #define SOUND_EFFECT_BACKGROUND_SPINNER_FRENZY    560
 #define SOUND_EFFECT_BACKGROUND_DROP_FRENZY       565
 #define SOUND_EFFECT_BACKGROUND_MULTIBALL         575
+#define SOUND_EFFECT_BACKGROUND_WIZARD            585
 
 
 #define SOUND_EFFECT_DIAG_START                   1900
@@ -397,9 +403,11 @@ byte FeaturesUntilExtraBall = 2;
 byte BallSearchSolenoidToTry;
 byte BallSearchCyclesCompleted = 0;
 byte BallSearchSols[NUM_BALL_SEARCH_SOLENOIDS] = {SOL_LEFT_SLING_TOP, SOL_RIGHT_SLING_TOP, SOL_LEFT_SLING, SOL_RIGHT_SLING};
-#define BALL_SEARCH_POP_INDEX 0
-#define BALL_SEARCH_LEFT_SLING_INDEX  1
-#define BALL_SEARCH_RIGHT_SLING_INDEX 2
+#define BALL_SEARCH_LEFT_SLING_TOP_INDEX  0
+#define BALL_SEARCH_RIGHT_SLING_TOP_INDEX 1
+#define BALL_SEARCH_LEFT_SLING_INDEX      2
+#define BALL_SEARCH_RIGHT_SLING_INDEX     3
+
 
 // Machine locks is a curated variable that keeps debounced
 // knowledge of how many balls are trapped in different mechanisms.
@@ -426,6 +434,7 @@ unsigned long FeaturesCompleted[4];
 #define FEATURE_STORM_MULTIBALL       0x10
 #define FEATURE_ALL_COMBOS            0x20
 #define FEATURE_JACKPOT_AWARDED       0x40
+#define ELIGIBLE_EB_FEATURES (FEATURE_DROP_TARGET_FRENZY | FEATURE_SPINNER_FRENZY | FEATURE_LOOP_MULTIBALL | FEATURE_SPINNER_MULTIBALL | FEATURE_STORM_MULTIBALL)
 
 
 boolean IdleModeEnabled = false;
@@ -449,10 +458,14 @@ boolean StormMultiballRunning;
 boolean StormMultiballMegaJackpotReady;
 boolean JailBreakMultiballRunning;
 boolean JailBreakJackpotReady;
+boolean WizardModeReady[4];
+boolean WizardModeRunning;
+boolean WizardBallServed = false;
 
 boolean IsAnyMultiballRunning() {
   return LoopMultiballRunning || SpinnerMultiballRunning ||
-         StormMultiballRunning || JailBreakMultiballRunning;
+         StormMultiballRunning || JailBreakMultiballRunning ||
+         WizardModeRunning;
 }
 
 extern boolean UpperLockSwitchState[2];
@@ -1797,9 +1810,9 @@ void UpdateLockStatus() {
   }
 
   // --- START OF STEP 1 FIX ---
-  boolean anyMultiballActive = LoopMultiballRunning || SpinnerMultiballRunning ||
-  StormMultiballRunning || JailBreakMultiballRunning ||
-  (GameMode == GAME_MODE_STORM_ADD_A_BALL);
+  boolean anyMultiballActive = IsAnyMultiballRunning() ||
+  (GameMode == GAME_MODE_STORM_ADD_A_BALL) ||
+  (GameMode == GAME_MODE_WIZARD_SERVE);
 
   if (anyMultiballActive) {
     MachineLockDiscrepancyTime = 0;
@@ -2327,7 +2340,7 @@ void PlayBackgroundSong(unsigned int songNum) {
 }
 
 void RestoreBackgroundSong() {
-  if (LoopMultiballRunning || SpinnerMultiballRunning || StormMultiballRunning || JailBreakMultiballRunning) {
+  if (IsAnyMultiballRunning()) {
     return;
   } else if (SpinnerFrenzyEndTime) {
     PlayBackgroundSong(SOUND_EFFECT_BACKGROUND_SPINNER_FRENZY);
@@ -2382,12 +2395,15 @@ unsigned long GetCalloutDurationMs(unsigned int soundEffectNum) {
     case SOUND_EFFECT_VP_LOOP_MULTIBALL_START:
     case SOUND_EFFECT_VP_SPINNER_MULTIBALL_START:
     case SOUND_EFFECT_VP_STORM_MULTIBALL_START:
+    case SOUND_EFFECT_VP_WIZARD_MODE_START:
       return 2600;
     case SOUND_EFFECT_VP_DROP_TARGET_FRENZY_READY:
     case SOUND_EFFECT_VP_SPINNER_FRENZY_READY:
     case SOUND_EFFECT_VP_LOOP_MULTIBALL_READY:
     case SOUND_EFFECT_VP_SPINNER_MULTIBALL_READY:
     case SOUND_EFFECT_VP_STORM_MULTIBALL_READY:
+    case SOUND_EFFECT_VP_WIZARD_MODE_READY:
+    case SOUND_EFFECT_VP_WIZARD_MODE_SERVE:
       return 1500;
     case SOUND_EFFECT_VP_DROP_TARGET_JACKPOT:
       return 2600;
@@ -2779,6 +2795,7 @@ void ResetMultiballFlags() {
   StormMultiballMegaJackpotReady = false;
   JailBreakMultiballRunning = false;
   JailBreakJackpotReady = false;
+  WizardModeRunning = false;
 }
 
 
@@ -2881,6 +2898,7 @@ int InitGamePlay(boolean curStateChanged) {
       HoldoverAwards[count] = 0;
       BonusXIncreaseAvailable[count] = 0;
       StormMultiballReady[count] = false;
+      WizardModeReady[count] = false;
       FeaturesCompleted[count] = 0;
     }
     ShowPlayerScores(0xFF, false, false);
@@ -3356,7 +3374,8 @@ int ManageGameMode() {
 
   if (NumberOfBallsInPlay==1 && !saucerHoldingBall && !StormHasTwoBallsLocked()) {
     // If we drop into single ball and no saucer is holding a ball, turn off any multiballs running
-    if (LoopMultiballRunning || SpinnerMultiballRunning || StormMultiballRunning || JailBreakMultiballRunning) {
+    if (IsAnyMultiballRunning()) {
+      boolean wasWizardMode = WizardModeRunning;
       if (StormMultiballRunning) {
         // Drop targets need to be reset at end of storm
         if (DropTargets1.GetStatus(false)) DropTargets1.ResetDropTargets(CurrentTime + 250, true);
@@ -3375,6 +3394,11 @@ int ManageGameMode() {
       }
 
       ResetMultiballFlags();
+
+      if (wasWizardMode) {
+        RPU_TurnOffAllLamps();
+        SetGameMode(GAME_MODE_UNSTRUCTURED_PLAY);
+      }
 
       if (DEBUG_MESSAGES) Serial.write("Dropped multiballs because BIP=1\n");
       if (SpinnerFrenzyEndTime) {
@@ -3465,6 +3489,8 @@ int ManageGameMode() {
           Serial.write("Entering unstructured play\n");
         }
       }
+
+      CheckWizardModeStart();
 
       if (TimersPaused && IdleModeEnabled) {
         TicksCountedTowardsStatus += (CurrentTime - LastTimeThroughLoop);
@@ -3648,6 +3674,59 @@ int ManageGameMode() {
         }
         break;
 
+      case GAME_MODE_WIZARD_SERVE:
+        if (GameModeStartTime == 0) {
+          GameModeStartTime = CurrentTime;
+          GameModeEndTime = CurrentTime + 3000;
+          Saucer1ScheduledEject = 0;
+          Saucer2ScheduledEject = 0;
+          GameModeStage = 0;
+          PlayBackgroundSong(SOUND_EFFECT_BACKGROUND_WIZARD);
+          QueueNotification(SOUND_EFFECT_VP_WIZARD_MODE_SERVE, 10);
+
+          WizardBallServed = AddABall(false, MultiballBallSave != 0);
+          if (WizardBallServed) {
+            BallFirstSwitchHitTime = 0;
+            NumberOfBallsLocked = 2;
+            NumberOfBallsInPlay = 1;
+          }
+        }
+        specialAnimationRunning = true;
+        ShowLampAnimation(0, 20, (CurrentTime - GameModeStartTime), 20, false, false);
+
+        if (GameModeStage == 0 && CurrentTime > (GameModeStartTime + 3000)) {
+          GameModeStage = 1;
+          BallFirstSwitchHitTime = 0;
+        }
+        if (GameModeStage && (BallFirstSwitchHitTime || !WizardBallServed)) {
+          Saucer1ScheduledEject = CurrentTime + 250;
+          Saucer2ScheduledEject = CurrentTime + 750;
+          MachineLocks &= ~LOCKS_ENGAGED_MASK;
+          PlayerLockStatus[CurrentPlayer] &= ~LOCKS_ENGAGED_MASK;
+          NumberOfBallsLocked = 0;
+          byte ballsInTrough = CountBallsInTrough();
+          NumberOfBallsInPlay = (TotalBallsLoaded > ballsInTrough) ? (TotalBallsLoaded - ballsInTrough) : 2;
+          StormMultiballReady[CurrentPlayer] = false;
+          WizardModeReady[CurrentPlayer] = false;
+          FeaturesCompleted[CurrentPlayer] &= ~ELIGIBLE_EB_FEATURES;
+          WizardModeRunning = true;
+          PlayfieldMultiplier = 4;
+          PlayfieldMultiplierExpiration = CurrentTime + 60000;
+          if (MultiballBallSave == 0) BallSaveEndTime = 0;
+          QueueNotification(SOUND_EFFECT_VP_WIZARD_MODE_START, 10);
+          SetGameMode(GAME_MODE_WIZARD);
+        }
+        break;
+
+      case GAME_MODE_WIZARD:
+        if (GameModeStartTime == 0) {
+          GameModeStartTime = CurrentTime;
+          GameModeEndTime = 0;
+          GameModeStage = 0;
+        }
+        specialAnimationRunning = true;
+        ShowLampAnimationSingleStep(0, ((CurrentTime - GameModeStartTime) / 30) % LAMP_ANIMATION_STEPS);
+        break;
 
   }
   if ( !specialAnimationRunning && NumTiltWarnings <= MaxTiltWarnings ) {
@@ -4716,9 +4795,11 @@ void UpdateLocksBasedOnStandups(unsigned int startingHits) {
 
 
 void SpotStandupTarget(byte targetBank) {
-  if (FeaturesCompleted[CurrentPlayer] & FEATURE_STORM_MULTIBALL) return;
-  if ((FeaturesCompleted[CurrentPlayer] & FEATURE_LOOP_MULTIBALL) && targetBank==0) return;
-  if ((FeaturesCompleted[CurrentPlayer] & FEATURE_SPINNER_MULTIBALL) && targetBank==1) return;
+  if (!WizardModeReady[CurrentPlayer]) {
+    if (FeaturesCompleted[CurrentPlayer] & FEATURE_STORM_MULTIBALL) return;
+    if ((FeaturesCompleted[CurrentPlayer] & FEATURE_LOOP_MULTIBALL) && targetBank==0) return;
+    if ((FeaturesCompleted[CurrentPlayer] & FEATURE_SPINNER_MULTIBALL) && targetBank==1) return;
+  }
   if (targetBank==0 && (StandupHits[CurrentPlayer]&STANDUPS_FOR_LOCK_1)==STANDUPS_FOR_LOCK_1) return;
   if (targetBank==1 && (StandupHits[CurrentPlayer]&STANDUPS_FOR_LOCK_2)==STANDUPS_FOR_LOCK_2) return;
 
@@ -5066,10 +5147,34 @@ void HandleGamePlaySwitches(byte switchHit) {
   }
 }
 
-#define ELIGIBLE_EB_FEATURES (FEATURE_DROP_TARGET_FRENZY | FEATURE_SPINNER_FRENZY | FEATURE_LOOP_MULTIBALL | FEATURE_SPINNER_MULTIBALL | FEATURE_STORM_MULTIBALL)
 
+void StartWizardMode() {
+  if (WizardModeRunning || GameMode == GAME_MODE_WIZARD_SERVE) return;
+  SetGameMode(GAME_MODE_WIZARD_SERVE);
+}
+
+void CheckWizardModeStart() {
+  if (WizardModeRunning || GameMode == GAME_MODE_WIZARD_SERVE) return;
+
+  if (!WizardModeReady[CurrentPlayer] &&
+      CountBits(FeaturesCompleted[CurrentPlayer] & ELIGIBLE_EB_FEATURES) >= 5) {
+    WizardModeReady[CurrentPlayer] = true;
+    QueueNotification(SOUND_EFFECT_VP_WIZARD_MODE_READY, 8);
+  }
+
+  boolean twoBallsLocked =
+    ((PlayerLockStatus[CurrentPlayer] & LOCKS_ENGAGED_MASK) == LOCKS_ENGAGED_MASK) &&
+    ((MachineLocks & LOCKS_ENGAGED_MASK) == LOCKS_ENGAGED_MASK);
+
+  if (WizardModeReady[CurrentPlayer] && twoBallsLocked &&
+      NumberOfBallsInPlay < 2 && !IsAnyMultiballRunning()) {
+    StartWizardMode();
+  }
+}
 
 void CheckFeatureExtraBall() {
+  CheckWizardModeStart();
+
   if (TournamentScoring || ExtraBallCollected || ExtraBallLit[CurrentPlayer] || ExtraBallFeatureAwarded[CurrentPlayer]) {
     return;
   }
