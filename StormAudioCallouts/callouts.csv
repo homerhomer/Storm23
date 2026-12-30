@@ -36,6 +36,8 @@
 2,173_AP_SaucerEjectStrength.wav,Saucer eject strength.
 2,174_AP_MultiballBallSave.wav,Multiball ball save.
 2,175_AP_NumberOfSpins.wav,Spins until multiball.
+2,176_AP_FeaturesForExtraBall.wav,Features until extra ball.
+2,177_AP_DropSeqForBonusTime.wav,Drop sequences until bonus time.
 2,180_1Coin5Credits.wav,One coin for five credits.
 2,181_1Coin4Credits.wav,One coin for four credits.
 2,182_1Coin3Credits.wav,One coin for three credits.
@@ -77,10 +79,10 @@
 2,319_VP_Combo1.wav,Combo one!
 2,320_VP_Comob2.wav,Combo two!
 2,321_VP_Comob3.wav,Combo three!
-2,322_VP_Combo4.wav,Combo four!
-2,323_VP_Combo5.wav,Combo five!
-2,324_VP_Combo6.wav,Combo six!
-2,325_VP_Combo7.wav,Combo seven!
+2,322_VP_Comob4.wav,Combo four!
+2,323_VP_Comob5.wav,Combo five!
+2,324_VP_Comob6.wav,Combo six!
+2,325_VP_Comob7.wav,Combo seven!
 2,326_VP_Combo8.wav,All combos complete!
 2,327_VP_Ball1Locked.wav,Ball one locked!
 2,328_VP_Ball2Locked.wav,Ball two locked!
@@ -109,6 +111,12 @@
 2,351_VP_WizardModeReady.wav,Lock two balls for Wizard Mode!
 2,352_VP_WizardModeServe.wav,Plunge to begin Wizard Mode!
 2,353_VP_WizardModeStart.wav,Wizard Mode!
+2,354_VP_BonusTimeEarned.wav,Bonus time earned!
+2,355_VP_BonusTimeStart.wav,Bonus time!
+2,356_VP_BonusTimeOver.wav,Bonus time complete!
+2,357_VP_LoopMultiballOver.wav,Loop Multiball complete!
+2,358_VP_SpinnerMultiballOver.wav,Spinner Multiball complete!
+2,359_VP_StormMultiballOver.wav,Storm Multiball complete!
 2,1900_DIAG_DetectedCreditResetButton.wav,Credit reset button detected.
 2,1901_DIAG_SelectorSwitchOn.wav,Selector switch on.
 2,1902_DIAG_SelectorSwitchOff.wav,Selector switch off.
