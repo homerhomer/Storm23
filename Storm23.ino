@@ -20,7 +20,6 @@
 //  "Music by Karl Casey @ White Bat Audio"
 
 // Bugs & stuff
-//    credit display test needs unmasking
 //    better callouts/animations for multiball
 //    extra ball? special?
 //    earlier targets should be worth something in jackpot+
@@ -28,10 +27,6 @@
 //    multi stil qualified after someone kicked it?
 //    multi balls should be unqualified when storm (or others?) are kicked
 //    outlanes - no sound?
-//    Should we be locking a ball if multiball is running!?  [STEP 2 FIX guards this - retest]
-//        if (!multiballRunning) QueueNotification(SOUND_EFFECT_VP_BALL_1_LOCKED, 10);
-//        LockBall(0);
-//    multi still qualified after locks have been ejected?  [STEP 1 resync should cover this - retest]
 //    ball missing with 4 player reverts to 1 player game?
 //
 
@@ -389,6 +384,7 @@ byte DropTargetStage[4];
 
 boolean DropTargetRoaming[4];
 byte DropTargetBanksCleared[4];
+char DropTargetDirection[4];
 unsigned long DropTargetRoamLastSwitch = 0;
 byte AlternationMode[4];
 byte ReturnLaneStatus[4];
@@ -401,7 +397,7 @@ byte HoldoverAwards[4];
 byte SoundTrackNum = 1;
 byte SaucerEjectStrength = 1;
 byte MultiballBallSave = 0;
-byte SpinsUntilMultiball = 75;
+byte SpinsUntilMultiball = 50;
 byte FeaturesUntilExtraBall = 2;
 byte DropSequencesUntilBonusTime = 2;
 byte DropSequencesCompleted[4];
@@ -491,6 +487,8 @@ void CheckWizardModeStart(boolean allowOnBallOver = false);
 extern boolean UpperLockSwitchState[2];
 extern unsigned long Saucer1ScheduledEject;
 extern unsigned long Saucer2ScheduledEject;
+// True while Storm Multiball has both upper saucers occupied or scheduled to eject,
+// preventing ManageGameMode() and drain handling from ending multiball early.
 boolean StormHasTwoBallsLocked() {
   if (!StormMultiballRunning) return false;
   return (NumberOfBallsLocked >= 2) ||
@@ -542,7 +540,7 @@ unsigned long LastLeftInlane;
 unsigned long LastRightInlane;
 unsigned long CombosAchieved[4];
 
-#define SPINNER_FRENZY_TIME             25000
+#define SPINNER_FRENZY_TIME             30000
 
 #define COMBO_LEFT_TO_2BANK             0x01
 #define COMBO_RIGHT_TO_2BANK            0x02
@@ -651,8 +649,8 @@ void ReadStoredParameters() {
   MultiballBallSave = ReadSetting(EEPROM_MB_BALL_SAVE_BYTE, 0);
   if (MultiballBallSave > 1) MultiballBallSave = 0;
 
-  SpinsUntilMultiball = ReadSetting(EEPROM_SPINS_UNTIL_MB_BYTE, 75);
-  if ((SpinsUntilMultiball%25)!=0 || SpinsUntilMultiball>125) SpinsUntilMultiball = 75;
+  SpinsUntilMultiball = ReadSetting(EEPROM_SPINS_UNTIL_MB_BYTE, 50);
+  if ((SpinsUntilMultiball%25)!=0 || SpinsUntilMultiball>125) SpinsUntilMultiball = 50;
 
   FeaturesUntilExtraBall = ReadSetting(EEPROM_FEATURES_FOR_EB_BYTE, 2);
   if (FeaturesUntilExtraBall < 1 || FeaturesUntilExtraBall > 5) FeaturesUntilExtraBall = 2;
@@ -702,7 +700,7 @@ void QueueDIAGNotification(unsigned short notificationNum) {
 void InitSB300Registers() {
   RPU_PlaySB300SquareWave(1, 0x00); // Write 0x00 to CR2 (Timer 2 off, continuous mode, 16-bit, C2 clock, CR3 set)
   RPU_PlaySB300SquareWave(0, 0x00); // Write 0x00 to CR3 (Timer 3 off, continuous mode, 16-bit, C3 clock, not prescaled)
-  RPU_PlaySB300SquareWave(1, 0x01); // Write 0x00 to CR2 (Timer 2 off, continuous mode, 16-bit, C2 clock, CR1 set)
+  RPU_PlaySB300SquareWave(1, 0x01); // Write 0x01 to CR2 (CR1 select)
   RPU_PlaySB300SquareWave(0, 0x00); // Write 0x00 to CR1 (Timer 1 off, continuous mode, 16-bit, C1 clock, timers allowed)
 }
 
@@ -1035,7 +1033,10 @@ void ShowDropTargetLamps() {
     RPU_SetLampState(LAMP_123_FOR_SPECIAL, 0);
   } else if (DropTargetMode[CurrentPlayer]==DROP_TARGETS_IN_ORDER) {
     for (byte count=0; count<3; count++) {
-      byte stepsBack = (DropTargetStage[CurrentPlayer] + 3 - count) % 3;
+      // Subtract DropTargetDirection * count to walk backward from the current
+      // DropTargetStage to banks already cleared in this sequence (forward progression
+      // in HandleDropTarget() adds DropTargetDirection). Do not flip this sign.
+      byte stepsBack = (DropTargetStage[CurrentPlayer] + 3 - ((DropTargetDirection[CurrentPlayer] == -1 ? -1 : 1) * count)) % 3;
       boolean bankCompleted = !DropTargetRoaming[CurrentPlayer] &&
                               stepsBack > 0 &&
                               stepsBack <= DropTargetBanksCleared[CurrentPlayer];
@@ -1059,7 +1060,10 @@ void ShowDropTargetLamps() {
     byte lampPhase = (CurrentTime/150)%2;
 
     for (byte count=0; count<3; count++) {
-      byte stepsBack = (DropTargetStage[CurrentPlayer] + 3 - count) % 3;
+      // Subtract DropTargetDirection * count to walk backward from the current
+      // DropTargetStage to banks already cleared in this sequence (forward progression
+      // in HandleDropTarget() adds DropTargetDirection). Do not flip this sign.
+      byte stepsBack = (DropTargetStage[CurrentPlayer] + 3 - ((DropTargetDirection[CurrentPlayer] == -1 ? -1 : 1) * count)) % 3;
       boolean bankCompleted = !DropTargetRoaming[CurrentPlayer] &&
                               stepsBack > 0 &&
                               stepsBack <= DropTargetBanksCleared[CurrentPlayer];
@@ -1450,7 +1454,7 @@ void ShowPlayerScores(byte displayToUpdate, boolean flashCurrent, boolean dashCu
         if (displayScore > RPU_OS_MAX_DISPLAY_SCORE) {
           // Score needs to be scrolled
           if ((CurrentTime - LastTimeScoreChanged) < 2000) {
-            // show score for four seconds after change
+            // Hold the lower digits steady for 2 seconds after a score change before scrolling
             RPU_SetDisplay(scoreCount, displayScore % (RPU_OS_MAX_DISPLAY_SCORE + 1), false);
             byte blank = RPU_OS_ALL_DIGITS_MASK;
             if (showingCurrentAchievement && (CurrentTime / 200) % 2) {
@@ -1837,6 +1841,8 @@ void UpdateLockStatus() {
   (GameMode == GAME_MODE_STORM_ADD_A_BALL) ||
   (GameMode == GAME_MODE_WIZARD_SERVE);
 
+  // Skip lock-switch resync during multiball/serve sequences so held or kicking
+  // saucer balls are not mistaken for stuck/missing locks.
   if (anyMultiballActive) {
     MachineLockDiscrepancyTime = 0;
   } else if (UpperLockLastChecked==0 || CurrentTime>(UpperLockLastChecked+500) || MachineLockDiscrepancyTime) {
@@ -1893,8 +1899,12 @@ void UpdatePlayerLocks() {
       for (byte count=0; count<2; count++) {
         if ( (curLockEngagedStatus&lockToCheck) && !(MachineLocks&lockToCheck) ) {
           // If a lock has been stolen, move it from locked to available
+          // Intentionally keep StandupHits[CurrentPlayer] set when a lock is stolen:
+          // moving LOCK_x_ENGAGED back to LOCK_x_AVAILABLE lets the player re-lock
+          // immediately without having to re-complete the standup bank.
           PlayerLockStatus[CurrentPlayer] &= ~lockToCheck;
           PlayerLockStatus[CurrentPlayer] |= lockAvail;
+          StormMultiballReady[CurrentPlayer] = false;
         }
         lockToCheck *= 2;
         lockAvail *= 2;
@@ -2547,117 +2557,6 @@ int RunDiagnosticsMode(int curState, boolean curStateChanged) {
 
   if (curStateChanged) {
 
-/*
-    char buf[256];
-    boolean errorSeen;
-
-    Serial.write("Testing Volatile RAM at IC13 (0x0000 - 0x0080): writing & reading... ");
-    Serial.write("3 ");
-    delay(500);
-    Serial.write("2 ");
-    delay(500);
-    Serial.write("1 \n");
-    delay(500);
-    errorSeen = false;
-    for (byte valueCount=0; valueCount<0xFF; valueCount++) {
-      for (unsigned short address=0x0000; address<0x0080; address++) {
-        RPU_DataWrite(address, valueCount);
-      }
-      for (unsigned short address=0x0000; address<0x0080; address++) {
-        byte readValue = RPU_DataRead(address);
-        if (readValue!=valueCount) {
-          sprintf(buf, "Write/Read failure at address=0x%04X (expected 0x%02X, read 0x%02X)\n", address, valueCount, readValue);
-          Serial.write(buf);
-          errorSeen = true;
-        }
-        if (errorSeen) break;
-      }
-      if (errorSeen) break;
-    }
-    if (errorSeen) {
-      Serial.write("!!! Error in Volatile RAM\n");
-    }
-
-    Serial.write("Testing Volatile RAM at IC16 (0x0080 - 0x0100): writing & reading... ");
-    Serial.write("3 ");
-    delay(500);
-    Serial.write("2 ");
-    delay(500);
-    Serial.write("1 \n");
-    delay(500);
-    errorSeen = false;
-    for (byte valueCount=0; valueCount<0xFF; valueCount++) {
-      for (unsigned short address=0x0080; address<0x0100; address++) {
-        RPU_DataWrite(address, valueCount);
-      }
-      for (unsigned short address=0x0080; address<0x0100; address++) {
-        byte readValue = RPU_DataRead(address);
-        if (readValue!=valueCount) {
-          sprintf(buf, "Write/Read failure at address=0x%04X (expected 0x%02X, read 0x%02X)\n", address, valueCount, readValue);
-          Serial.write(buf);
-          errorSeen = true;
-        }
-        if (errorSeen) break;
-      }
-      if (errorSeen) break;
-    }
-    if (errorSeen) {
-      Serial.write("!!! Error in Volatile RAM\n");
-    }
-    
-    // Check the CMOS RAM to see if it's operating correctly
-    errorSeen = false;
-    Serial.write("Testing CMOS RAM: writing & reading... ");
-    Serial.write("3 ");
-    delay(500);
-    Serial.write("2 ");
-    delay(500);
-    Serial.write("1 \n");
-    delay(500);
-    for (byte valueCount=0; valueCount<0x10; valueCount++) {
-      for (unsigned short address=0x0100; address<0x0200; address++) {
-        RPU_DataWrite(address, valueCount);
-      }
-      for (unsigned short address=0x0100; address<0x0200; address++) {
-        byte readValue = RPU_DataRead(address);
-        if ((readValue&0x0F)!=valueCount) {
-          sprintf(buf, "Write/Read failure at address=0x%04X (expected 0x%02X, read 0x%02X)\n", address, valueCount, (readValue&0x0F));
-          Serial.write(buf);
-          errorSeen = true;
-        }
-        if (errorSeen) break;
-      }
-      if (errorSeen) break;
-    }
-    
-    if (errorSeen) {
-      Serial.write("!!! Error in CMOS RAM\n");
-    }
-    
-    
-    // Check the ROMs
-    Serial.write("CMOS RAM dump... ");
-    Serial.write("3 ");
-    delay(500);
-    Serial.write("2 ");
-    delay(500);
-    Serial.write("1 \n");
-    delay(500);
-    for (unsigned short address=0x0100; address<0x0200; address++) {
-      if ((address&0x000F)==0x0000) {
-        sprintf(buf, "0x%04X:  ", address);
-        Serial.write(buf);
-      }
-//      RPU_DataWrite(address, address&0xFF);
-      sprintf(buf, "0x%02X ", RPU_DataRead(address));
-      Serial.write(buf);
-      if ((address&0x000F)==0x000F) {
-        Serial.write("\n");
-      }
-    }
-
-*/
-
 //    RPU_EnableSolenoidStack();
 //    RPU_SetDisableFlippers(false);
         
@@ -2949,6 +2848,7 @@ int InitGamePlay(boolean curStateChanged) {
       DropTargetStage[count] = 0;
       DropTargetRoaming[count] = true;
       DropTargetBanksCleared[count] = 0;
+      DropTargetDirection[count] = 1;
       AlternationMode[count] = 0;
       ReturnLaneStatus[count] = 0;
       StandupHits[count] = 0;
@@ -3078,6 +2978,7 @@ int InitNewBall(bool curStateChanged) {
     BallFirstSwitchHitTime = 0;
 
     BallDrainPitchDropActive = false; // Ensure pitch drop is cleared at the start of every ball
+    Audio.SetSampleRateOffset(0);
 
     RPU_SetDisableFlippers(false);
     RPU_EnableSolenoidStack();
@@ -4328,7 +4229,8 @@ void HandleSaucerDownSwitch(byte switchIndex) {
           QueueNotification(SOUND_EFFECT_VP_SUPER_JACKPOT, 10);
         }
       } else {
-        // Single saucer hit: award regular Jackpot and hold ball
+        // Single saucer hit during Storm Multiball: hold for 15 s (giving time to lock the
+        // second ball in the other saucer) and award 2x Double Jackpot.
         if (switchIndex==0) Saucer1ScheduledEject = CurrentTime + 15000;
         else if (switchIndex==1) Saucer2ScheduledEject = CurrentTime + 15000;
         PlaySoundEffect(SOUND_EFFECT_SAUCER_HOLD);
@@ -4367,7 +4269,8 @@ void HandleSaucerDownSwitch(byte switchIndex) {
         Saucer1ScheduledEject = CurrentTime;
         Saucer2ScheduledEject = CurrentTime;
       } else {
-        // First saucer hit: award regular Jackpot and hold 3s for a potential Double Jackpot
+        // First saucer hit during Spinner Multiball: award 1x Jackpot and hold for 10 s
+        // so hitting the opposite saucer upgrades to a Double Jackpot.
         PlaySoundEffect(SOUND_EFFECT_JACKPOT);
         QueueNotification(SOUND_EFFECT_VP_JACKPOT, 10);
         if (switchIndex == 0) Saucer1ScheduledEject = CurrentTime + 10000;
@@ -4473,6 +4376,8 @@ int HandleSystemSwitches(int curState, byte switchHit) {
         LastTiltWarningTime = CurrentTime;
         NumTiltWarnings += 1;
         if (NumTiltWarnings > MaxTiltWarnings) {
+          BallDrainPitchDropActive = false;
+          Audio.SetSampleRateOffset(0);
           Audio.StopAllAudio();
           ActiveBaseSong = 0;
           BaseSongPaused = false;
@@ -4502,12 +4407,30 @@ void SpotReturnLane() {
   }
 }
 
+void ResetAllDropTargetBanks(unsigned long baseDelayMs, boolean onlyIfDown, boolean forceReset = true) {
+  if (!onlyIfDown || DropTargets1.GetStatus(false)) DropTargets1.ResetDropTargets(CurrentTime + baseDelayMs, forceReset);
+  if (!onlyIfDown || DropTargets2.GetStatus(false)) DropTargets2.ResetDropTargets(CurrentTime + baseDelayMs + 250, forceReset);
+  if (!onlyIfDown || DropTargets3.GetStatus(false)) DropTargets3.ResetDropTargets(CurrentTime + baseDelayMs + 500, forceReset);
+  DropTargetResetTime[0] = 0;
+  DropTargetResetTime[1] = 0;
+  DropTargetResetTime[2] = 0;
+}
+
+void CompleteDropSequence() {
+  DropSequencesCompleted[CurrentPlayer] += 1;
+  if (!BonusTimeEarned[CurrentPlayer] && DropSequencesUntilBonusTime > 0 && DropSequencesCompleted[CurrentPlayer] >= DropSequencesUntilBonusTime) {
+    BonusTimeEarned[CurrentPlayer] = true;
+    QueueNotification(SOUND_EFFECT_VP_BONUS_TIME_EARNED, 8);
+  }
+}
+
 boolean HandleDropTarget(byte bankNum, byte switchHit) {
 
   DropTargetBank *curBank;
   if (bankNum==0) curBank = &DropTargets1;
   else if (bankNum==1) curBank = &DropTargets2;
   else if (bankNum==2) curBank = &DropTargets3;
+  else return false;
 
   byte result;
   unsigned long numTargetsDown = 0;
@@ -4556,6 +4479,7 @@ boolean HandleDropTarget(byte bankNum, byte switchHit) {
     if (DropTargetRoaming[CurrentPlayer] && bankNum == DropTargetStage[CurrentPlayer]) {
       DropTargetRoaming[CurrentPlayer] = false;
       DropTargetBanksCleared[CurrentPlayer] = 0;
+      DropTargetDirection[CurrentPlayer] = 1;
 
       if (bankNum != 0 && DropTargets1.GetStatus(false)) {
         DropTargets1.ResetDropTargets(CurrentTime + 250, true);
@@ -4577,33 +4501,15 @@ boolean HandleDropTarget(byte bankNum, byte switchHit) {
       if (!DropTargetRoaming[CurrentPlayer] && bankNum==DropTargetStage[CurrentPlayer]) {
         DropTargetBanksCleared[CurrentPlayer] += 1;
         if (DropTargetBanksCleared[CurrentPlayer] < 3) {
-          DropTargetStage[CurrentPlayer] = (DropTargetStage[CurrentPlayer] + 1) % 3;
+          DropTargetStage[CurrentPlayer] = (DropTargetStage[CurrentPlayer] + 3 + DropTargetDirection[CurrentPlayer]) % 3;
           curBank->ResetDropTargets(CurrentTime + 500, true);
           DropTargetResetTime[bankNum] = 0;
           PlaySoundEffect(SOUND_EFFECT_DROP_TARGET_STAGE_COMPLETE);
           if (DropTargetBanksCleared[CurrentPlayer] == 2 && !IsAnyMultiballRunning()) {
             QueueNotification(SOUND_EFFECT_VP_DROP_TARGET_FRENZY_READY, 4);
           }
-        } else if (FeaturesCompleted[CurrentPlayer] & FEATURE_DROP_TARGET_FRENZY) {
-          DropSequencesCompleted[CurrentPlayer] += 1;
-          if (!BonusTimeEarned[CurrentPlayer] && DropSequencesUntilBonusTime > 0 && DropSequencesCompleted[CurrentPlayer] >= DropSequencesUntilBonusTime) {
-            BonusTimeEarned[CurrentPlayer] = true;
-            QueueNotification(SOUND_EFFECT_VP_BONUS_TIME_EARNED, 8);
-          }
-          DropTargetStage[CurrentPlayer] = 0;
-          DropTargetBanksCleared[CurrentPlayer] = 0;
-          DropTargetRoaming[CurrentPlayer] = true;
-          DropTargetRoamLastSwitch = CurrentTime;
-          DropTargetMode[CurrentPlayer] = DROP_TARGETS_JACKPOT;
-          curBank->ResetDropTargets(CurrentTime + 500, true);
-          DropTargetResetTime[bankNum] = 0;
-          PlaySoundEffect(SOUND_EFFECT_DROP_TARGET_STAGE_COMPLETE);
         } else {
-          DropSequencesCompleted[CurrentPlayer] += 1;
-          if (!BonusTimeEarned[CurrentPlayer] && DropSequencesUntilBonusTime > 0 && DropSequencesCompleted[CurrentPlayer] >= DropSequencesUntilBonusTime) {
-            BonusTimeEarned[CurrentPlayer] = true;
-            QueueNotification(SOUND_EFFECT_VP_BONUS_TIME_EARNED, 8);
-          }
+          CompleteDropSequence();
           FeaturesCompleted[CurrentPlayer] |= FEATURE_DROP_TARGET_FRENZY;
           CheckFeatureExtraBall();
           DropTargetStage[CurrentPlayer] = 0;
@@ -4626,7 +4532,7 @@ boolean HandleDropTarget(byte bankNum, byte switchHit) {
           DropTargetResetTime[2] = 0;
           PlaySoundEffect(SOUND_EFFECT_DROP_TARGET_MODE_COMPLETE);
           QueueNotification(SOUND_EFFECT_VP_DROP_TARGET_FRENZY, 8);
-          if (!LoopMultiballRunning && !SpinnerMultiballRunning && !StormMultiballRunning && !JailBreakMultiballRunning) {
+          if (!IsAnyMultiballRunning()) {
             PlayBackgroundSong(SOUND_EFFECT_BACKGROUND_DROP_FRENZY);
           }
         }
@@ -4657,6 +4563,7 @@ boolean HandleDropTarget(byte bankNum, byte switchHit) {
     if (DropTargetRoaming[CurrentPlayer] && bankNum == DropTargetStage[CurrentPlayer]) {
       DropTargetRoaming[CurrentPlayer] = false;
       DropTargetBanksCleared[CurrentPlayer] = 0;
+      DropTargetDirection[CurrentPlayer] = 1;
 
       if (bankNum != 0 && DropTargets1.GetStatus(false)) {
         DropTargets1.ResetDropTargets(CurrentTime + 250, true);
@@ -4681,14 +4588,10 @@ boolean HandleDropTarget(byte bankNum, byte switchHit) {
         DropTargetBanksCleared[CurrentPlayer] += 1;
 
         if (DropTargetBanksCleared[CurrentPlayer] < 3) {
-          DropTargetStage[CurrentPlayer] = (DropTargetStage[CurrentPlayer] + 1) % 3;
+          DropTargetStage[CurrentPlayer] = (DropTargetStage[CurrentPlayer] + 3 + DropTargetDirection[CurrentPlayer]) % 3;
           DropTargetResetTime[bankNum] = 0;
         } else {
-          DropSequencesCompleted[CurrentPlayer] += 1;
-          if (!BonusTimeEarned[CurrentPlayer] && DropSequencesUntilBonusTime > 0 && DropSequencesCompleted[CurrentPlayer] >= DropSequencesUntilBonusTime) {
-            BonusTimeEarned[CurrentPlayer] = true;
-            QueueNotification(SOUND_EFFECT_VP_BONUS_TIME_EARNED, 8);
-          }
+          CompleteDropSequence();
           DropTargetStage[CurrentPlayer] = 0;
           DropTargetBanksCleared[CurrentPlayer] = 0;
           DropTargetRoaming[CurrentPlayer] = true;
@@ -4716,12 +4619,7 @@ boolean HandleDropTarget(byte bankNum, byte switchHit) {
             DropTargetMode[CurrentPlayer] = 0;
           }
 
-          if (DropTargets1.GetStatus(false)) DropTargets1.ResetDropTargets(CurrentTime + 250, true);
-          if (DropTargets2.GetStatus(false)) DropTargets2.ResetDropTargets(CurrentTime + 500, true);
-          if (DropTargets3.GetStatus(false)) DropTargets3.ResetDropTargets(CurrentTime + 750, true);
-          DropTargetResetTime[0] = 0;
-          DropTargetResetTime[1] = 0;
-          DropTargetResetTime[2] = 0;
+          ResetAllDropTargetBanks(250, true);
         }
 
       } else {
@@ -4740,16 +4638,10 @@ boolean HandleDropTarget(byte bankNum, byte switchHit) {
 
     } else {
       PlaySoundEffect(SOUND_EFFECT_DROP_TARGET_NO_POINTS);
-      byte stepsAhead = (bankNum + 3 - DropTargetStage[CurrentPlayer]) % 3;
-      if (!DropTargetRoaming[CurrentPlayer] &&
-          stepsAhead > 0 &&
-          (DropTargetBanksCleared[CurrentPlayer] + stepsAhead) < 3) {
-        if (DropTargets1.GetStatus(false)) DropTargets1.ResetDropTargets(CurrentTime + 1250, true);
-        if (DropTargets2.GetStatus(false)) DropTargets2.ResetDropTargets(CurrentTime + 1500, true);
-        if (DropTargets3.GetStatus(false)) DropTargets3.ResetDropTargets(CurrentTime + 1750, true);
-        DropTargetResetTime[0] = 0;
-        DropTargetResetTime[1] = 0;
-        DropTargetResetTime[2] = 0;
+      byte stepsAhead = (3 + DropTargetDirection[CurrentPlayer] * ((int)bankNum - (int)DropTargetStage[CurrentPlayer])) % 3;
+      // Reset all three banks and return to roaming on any ahead-of-order bank hit.
+      if (!DropTargetRoaming[CurrentPlayer] && stepsAhead > 0) {
+        ResetAllDropTargetBanks(1250, true);
         DropTargetStage[CurrentPlayer] = 0;
         DropTargetBanksCleared[CurrentPlayer] = 0;
         DropTargetRoaming[CurrentPlayer] = true;
@@ -4779,6 +4671,7 @@ void HandleSpinnerMultiball() {
       if (SpinnerMaxGoal[CurrentPlayer] < 226) SpinnerMaxGoal[CurrentPlayer] += 25;
       QueueNotification(SOUND_EFFECT_VP_SPINNER_MULTIBALL_START, 10);
 
+      // Intentionally called once per multiplier step (+1X and +15s per call, capped at 4X).
       IncreasePlayfieldMultiplier(15000);
       IncreasePlayfieldMultiplier(15000);
 
@@ -4819,6 +4712,7 @@ void HandleLoopMultiball() {
 
       QueueNotification(SOUND_EFFECT_VP_LOOP_MULTIBALL_START, 10);
 
+      // Intentionally called once per multiplier step (+1X and +15s per call, capped at 4X).
       IncreasePlayfieldMultiplier(15000);
       IncreasePlayfieldMultiplier(15000);
       ReleaseLockedBall(0);
@@ -4881,15 +4775,17 @@ void HandleLoopSpinnerAlternation(byte switchHit) {
     CheckFeatureExtraBall();
     LoopSpinnerAlternation = 0;
     QueueNotification(SOUND_EFFECT_VP_SPINNER_FRENZY, 10);
-    if (!LoopMultiballRunning && !SpinnerMultiballRunning && !StormMultiballRunning && !JailBreakMultiballRunning) {
+    if (!IsAnyMultiballRunning()) {
       PlayBackgroundSong(SOUND_EFFECT_BACKGROUND_SPINNER_FRENZY);
     }
     
+    unsigned long timerMultiplier = 1;
+    if (HoldoverAwards[CurrentPlayer]&HOLDOVER_TIMER_MULTIPLIER) timerMultiplier = 2;
     if (DropTargetFrenzyEndTime) {
-      SpinnerFrenzyEndTime = DropTargetFrenzyEndTime + SPINNER_FRENZY_TIME;
+      SpinnerFrenzyEndTime = DropTargetFrenzyEndTime + SPINNER_FRENZY_TIME * timerMultiplier;
       DropTargetFrenzyEndTime = SpinnerFrenzyEndTime;
     } else {
-      SpinnerFrenzyEndTime = CurrentTime + SPINNER_FRENZY_TIME;
+      SpinnerFrenzyEndTime = CurrentTime + SPINNER_FRENZY_TIME * timerMultiplier;
     }
 
     IncreasePlayfieldMultiplier(SPINNER_FRENZY_TIME);
@@ -4897,6 +4793,8 @@ void HandleLoopSpinnerAlternation(byte switchHit) {
 }
 
 
+// Hold off Wizard Mode qualification and new ball locks once all 5 eligible features
+// are complete until any active frenzy or multiball finishes.
 boolean WaitingForFifthFeatureToEnd() {
   return (CountBits(FeaturesCompleted[CurrentPlayer] & ELIGIBLE_EB_FEATURES) >= 5) &&
          IsAnyEligibleFeatureActive();
@@ -4904,7 +4802,7 @@ boolean WaitingForFifthFeatureToEnd() {
 
 void UpdateLocksBasedOnStandups(unsigned int startingHits) {
 
-  boolean multiballRunning = LoopMultiballRunning || SpinnerMultiballRunning || StormMultiballRunning || JailBreakMultiballRunning;
+  boolean multiballRunning = IsAnyMultiballRunning();
 
   // Check to see if either lock is ready or engaged now
   if ( (startingHits&STANDUPS_FOR_LOCK_1)!=STANDUPS_FOR_LOCK_1 && (StandupHits[CurrentPlayer]&STANDUPS_FOR_LOCK_1)==STANDUPS_FOR_LOCK_1 ) {
@@ -5048,6 +4946,7 @@ void HandleStandupTarget(byte switchHit) {
       QueueNotification(SOUND_EFFECT_VP_STORM_MULTIBALL_START, 10);
       CheckFeatureExtraBall();
 
+      // Intentionally called once per multiplier step (+1X and +15s per call, capped at 4X).
       IncreasePlayfieldMultiplier(15000);
       IncreasePlayfieldMultiplier(15000);
       IncreasePlayfieldMultiplier(15000);
@@ -5058,9 +4957,7 @@ void HandleStandupTarget(byte switchHit) {
       StandupHits[CurrentPlayer] &= ~STANDUPS_FOR_LOCK_2;
 
       // Reset drops
-      if (DropTargets1.GetStatus(false)) DropTargets1.ResetDropTargets(CurrentTime + 250, true);
-      if (DropTargets2.GetStatus(false)) DropTargets2.ResetDropTargets(CurrentTime + 500, true);
-      if (DropTargets3.GetStatus(false)) DropTargets3.ResetDropTargets(CurrentTime + 750, true);
+      ResetAllDropTargetBanks(250, true);
 
       StormMultiballReady[CurrentPlayer] = false;
       if (MultiballBallSave) {
@@ -5167,9 +5064,10 @@ void HandleGamePlaySwitches(byte switchHit) {
     case SW_LOOP:
       if (LastTurnaroundHit==0) {
         LastTurnaroundHit = CurrentTime;
+        boolean wasLoopMultiballRunning = LoopMultiballRunning;
         HandleLoopMultiball();
         HandleLoopSpinnerAlternation(SW_LOOP);
-        if (LoopMultiballRunning) LoopMultiballDoubleJackpotReady = true;
+        if (wasLoopMultiballRunning && LoopMultiballRunning) LoopMultiballDoubleJackpotReady = true;
         if (SpinnerMultiballRunning) SpinnerMultiballJackpotReady = true;
         if (StormMultiballRunning && StormMultiballMegaJackpotReady) {
           if (Saucer1ScheduledEject && Saucer2ScheduledEject) {
@@ -5458,6 +5356,9 @@ int RunGamePlayMode(int curState, boolean curStateChanged) {
   }
 
   if (CreditResetPressStarted) {
+    // If AddPlayer() returns false (e.g., 0 credits when not on Free Play), falling
+    // through to the reset-hold branch is safe because AddPlayer(true) enforces the
+    // same credit check before resetting.
     if (CurrentBallInPlay < 2 && CurrentNumPlayers < 4 && AddPlayer()) {
       // Added a player on Ball 1 (when fewer than 4 players are in the game)
       if (DEBUG_MESSAGES) {
@@ -5560,11 +5461,4 @@ void loop() {
   RPU_Update(CurrentTime);
   Audio.Update(CurrentTime);
 
-/*
-  if (LastLEDUpdateTime == 0 || (CurrentTime - LastLEDUpdateTime) > 250) {
-    LastLEDUpdateTime = CurrentTime;
-    RPU_SetBoardLEDs((LEDPhase % 8) == 1 || (LEDPhase % 8) == 3, (LEDPhase % 8) == 5 || (LEDPhase % 8) == 7);
-    LEDPhase += 1;
-  }
-*/  
 }
