@@ -1114,6 +1114,50 @@ boolean AudioHandler::PlayBackgroundSong(unsigned short trackIndex, boolean loop
   return trackPlayed;  
 }
 
+boolean AudioHandler::PauseBackgroundSong(unsigned short trackIndex, boolean loopTrack) {
+#if defined(RPU_OS_USE_WAV_TRIGGER) || defined(RPU_OS_USE_WAV_TRIGGER_1p3)
+  if (currentBackgroundTrack != BACKGROUND_TRACK_NONE) {
+    wTrig.trackPause(currentBackgroundTrack);
+  }
+#endif
+  boolean trackPlayed = false;
+
+  if (trackIndex != BACKGROUND_TRACK_NONE) {
+    currentBackgroundTrack = trackIndex;
+#if defined(RPU_OS_USE_WAV_TRIGGER) || defined(RPU_OS_USE_WAV_TRIGGER_1p3)
+#ifdef RPU_OS_USE_WAV_TRIGGER_1p3
+    wTrig.trackPlayPoly(trackIndex, true);
+    trackPlayed = true;
+#else
+    wTrig.trackPlayPoly(trackIndex);
+    trackPlayed = true;
+#endif
+    if (loopTrack) wTrig.trackLoop(trackIndex, true);
+    wTrig.trackGain(trackIndex, musicGain);
+#endif
+  }
+  (void)loopTrack;
+
+  return trackPlayed;
+}
+
+boolean AudioHandler::ResumeBackgroundSong(unsigned short trackIndex) {
+  boolean trackResumed = false;
+#if defined(RPU_OS_USE_WAV_TRIGGER) || defined(RPU_OS_USE_WAV_TRIGGER_1p3)
+  if (currentBackgroundTrack != BACKGROUND_TRACK_NONE && currentBackgroundTrack != trackIndex) {
+    wTrig.trackStop(currentBackgroundTrack);
+  }
+  if (trackIndex != BACKGROUND_TRACK_NONE) {
+    currentBackgroundTrack = trackIndex;
+    wTrig.trackResume(trackIndex);
+    wTrig.trackGain(trackIndex, musicGain);
+    trackResumed = true;
+  }
+#else
+  (void)trackIndex;
+#endif
+  return trackResumed;
+}
 
 void AudioHandler::StartNextSoundtrackSong(unsigned long currentTime) {
 

@@ -1,0 +1,41 @@
+--- a/Storm23.ino
++++ b/Storm23.ino
+@@ -1992,28 +1992,23 @@ int ManageGameMode() {
+   if (ScoreAdditionAnimationStartTime != 0) {
+     // Score animation
+-    if ((CurrentTime - ScoreAdditionAnimationStartTime) < 2000) {
+-      byte displayPhase = (CurrentTime - ScoreAdditionAnimationStartTime) / 60;
+-      byte digitsToShow = 1 + displayPhase / 6;
+-      if (digitsToShow > 6) digitsToShow = 6;
+-      unsigned long scoreToShow = ScoreAdditionAnimation;
+-      for (byte count = 0; count < (6 - digitsToShow); count++) {
+-        scoreToShow = scoreToShow / 10;
+-      }
+-      if (scoreToShow == 0 || displayPhase % 2) scoreToShow = DISPLAY_OVERRIDE_BLANK_SCORE;
++    unsigned long holdDuration = (ScoreAdditionAnimation <= 25000) ? 1000 : 2000;
++    unsigned long countDuration = (ScoreAdditionAnimation <= 25000) ? 1500 : 3000;
++    unsigned long elapsedAnim = CurrentTime - ScoreAdditionAnimationStartTime;
++    if (elapsedAnim < holdDuration) {
+       byte countdownDisplay = (1 + CurrentPlayer) % 4;
+       for (byte count = 0; count < 4; count++) {
+-        if (count == countdownDisplay) OverrideScoreDisplay(count, scoreToShow, DISPLAY_OVERRIDE_ANIMATION_NONE);
++        if (count == countdownDisplay) OverrideScoreDisplay(count, ScoreAdditionAnimation, DISPLAY_OVERRIDE_ANIMATION_NONE);
+         else if (count != CurrentPlayer) OverrideScoreDisplay(count, DISPLAY_OVERRIDE_BLANK_SCORE, DISPLAY_OVERRIDE_ANIMATION_NONE);
+       }
+     } else {
+       byte countdownDisplay = (1 + CurrentPlayer) % 4;
+       unsigned long remainingScore = 0;
+-      if ( (CurrentTime - ScoreAdditionAnimationStartTime) < 5000 ) {
+-        remainingScore = (((CurrentTime - ScoreAdditionAnimationStartTime) - 2000) * ScoreAdditionAnimation) / 3000;
++      if (elapsedAnim < (holdDuration + countDuration)) {
++        remainingScore = ((elapsedAnim - holdDuration) * ScoreAdditionAnimation) / countDuration;
+         if (PlayScoreAnimationTick>1 && (remainingScore / PlayScoreAnimationTick) != (LastRemainingAnimatedScoreShown / PlayScoreAnimationTick)) {
+           LastRemainingAnimatedScoreShown = remainingScore;
+           PlaySoundEffect(SOUND_EFFECT_SCORE_TICK);
+         }
+       } else {
+         CurrentScores[CurrentPlayer] += ScoreAdditionAnimation;
+         remainingScore = 0;
+         ScoreAdditionAnimationStartTime = 0;
+         ScoreAdditionAnimation = 0;
+       }

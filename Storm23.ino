@@ -80,7 +80,8 @@ boolean MachineStateChanged = true;
 #define MACHINE_STATE_ADJUST_MULTIBALL_BALL_SAVE  (MACHINE_STATE_TEST_DONE-17)
 #define MACHINE_STATE_ADJUST_SPINS_UNTIL_MB       (MACHINE_STATE_TEST_DONE-18)
 #define MACHINE_STATE_ADJUST_FEATURES_FOR_EB      (MACHINE_STATE_TEST_DONE-19)
-#define MACHINE_STATE_ADJUST_DONE                 (MACHINE_STATE_TEST_DONE-20)
+#define MACHINE_STATE_ADJUST_DROP_SEQ_FOR_BT      (MACHINE_STATE_TEST_DONE-20)
+#define MACHINE_STATE_ADJUST_DONE                 (MACHINE_STATE_TEST_DONE-21)
 
 byte SelfTestStateToCalloutMap[] = {
   136, 137, 135, 134, 133, 140, 141, 142, 139, 143, 144, 145, 146, 147, 148, 149, 138, 150, 151, 152, // <- SelfTestAndAudit modes
@@ -88,6 +89,7 @@ byte SelfTestStateToCalloutMap[] = {
   153, 154, 155, 156, 157, 158, // Freeplay through Callouts volume
   159, 160, 161, 162, 163, 164, 165, // through special award
   171, 172, 173, 174, 175, 176, // Allow reset, sound track, saucer eject, mb ball save, spins until mb, features for eb
+  177, // Drop sequences for bonus time
   0
 };
 
@@ -125,6 +127,7 @@ byte SelfTestStateToCalloutMap[] = {
 #define EEPROM_MB_BALL_SAVE_BYTE        120
 #define EEPROM_SPINS_UNTIL_MB_BYTE      121
 #define EEPROM_FEATURES_FOR_EB_BYTE     122
+#define EEPROM_DROP_SEQ_FOR_BT_BYTE     123
 #define EEPROM_EXTRA_BALL_SCORE_UL      140
 #define EEPROM_SPECIAL_SCORE_UL         144
 
@@ -249,6 +252,12 @@ byte SelfTestStateToCalloutMap[] = {
 #define SOUND_EFFECT_VP_WIZARD_MODE_READY                         351
 #define SOUND_EFFECT_VP_WIZARD_MODE_SERVE                         352
 #define SOUND_EFFECT_VP_WIZARD_MODE_START                         353
+#define SOUND_EFFECT_VP_BONUS_TIME_EARNED                         354
+#define SOUND_EFFECT_VP_BONUS_TIME_START                          355
+#define SOUND_EFFECT_VP_BONUS_TIME_OVER                           356
+#define SOUND_EFFECT_VP_LOOP_MULTIBALL_OVER                       357
+#define SOUND_EFFECT_VP_SPINNER_MULTIBALL_OVER                    358
+#define SOUND_EFFECT_VP_STORM_MULTIBALL_OVER                      359
 
 #define SOUND_EFFECT_RALLY_SONG_1                 500
 #define SOUND_EFFECT_RALLY_SONG_2                 501
@@ -394,9 +403,16 @@ byte SaucerEjectStrength = 1;
 byte MultiballBallSave = 0;
 byte SpinsUntilMultiball = 75;
 byte FeaturesUntilExtraBall = 2;
+byte DropSequencesUntilBonusTime = 2;
+byte DropSequencesCompleted[4];
+boolean BonusTimeEarned[4];
+boolean BonusTimePlayed[4];
+boolean BonusTimeActive = false;
+boolean BonusTimeExpired = false;
+unsigned long BonusTimeEndTime = 0;
+#define BONUS_TIME_DURATION_MS      30000
 
 #define HOLDOVER_BONUS_X            0x01
-#define HOLDOVER_BONUS              0x02
 #define HOLDOVER_TIMER_MULTIPLIER   0x04
 
 #define NUM_BALL_SEARCH_SOLENOIDS   4
@@ -459,14 +475,18 @@ boolean StormMultiballMegaJackpotReady;
 boolean JailBreakMultiballRunning;
 boolean JailBreakJackpotReady;
 boolean WizardModeReady[4];
+boolean PreserveCalloutAcrossNewBall = false;
 boolean WizardModeRunning;
 boolean WizardBallServed = false;
+boolean WizardServeCalloutPlayed = false;
 
 boolean IsAnyMultiballRunning() {
   return LoopMultiballRunning || SpinnerMultiballRunning ||
          StormMultiballRunning || JailBreakMultiballRunning ||
          WizardModeRunning;
 }
+
+void CheckWizardModeStart(boolean allowOnBallOver = false);
 
 extern boolean UpperLockSwitchState[2];
 extern unsigned long Saucer1ScheduledEject;
@@ -636,6 +656,9 @@ void ReadStoredParameters() {
 
   FeaturesUntilExtraBall = ReadSetting(EEPROM_FEATURES_FOR_EB_BYTE, 2);
   if (FeaturesUntilExtraBall < 1 || FeaturesUntilExtraBall > 5) FeaturesUntilExtraBall = 2;
+
+  DropSequencesUntilBonusTime = ReadSetting(EEPROM_DROP_SEQ_FOR_BT_BYTE, 2);
+  if (DropSequencesUntilBonusTime > 5) DropSequencesUntilBonusTime = 2;
 
   ExtraBallValue = RPU_ReadULFromEEProm(EEPROM_EXTRA_BALL_SCORE_UL);
   if (ExtraBallValue % 1000 || ExtraBallValue > 100000) ExtraBallValue = 20000;
@@ -2199,6 +2222,12 @@ int RunSelfTest(int curState, boolean curStateChanged) {
           CurrentAdjustmentByte = &FeaturesUntilExtraBall;
           CurrentAdjustmentStorageByte = EEPROM_FEATURES_FOR_EB_BYTE;
           break;
+        case MACHINE_STATE_ADJUST_DROP_SEQ_FOR_BT:
+          AdjustmentValues[0] = 0;
+          AdjustmentValues[1] = 5;
+          CurrentAdjustmentByte = &DropSequencesUntilBonusTime;
+          CurrentAdjustmentStorageByte = EEPROM_DROP_SEQ_FOR_BT_BYTE;
+          break;
         case MACHINE_STATE_ADJUST_DONE:
           returnState = MACHINE_STATE_ATTRACT;
           break;
@@ -2326,17 +2355,44 @@ int RunSelfTest(int curState, boolean curStateChanged) {
 //  Audio Output functions
 //
 ////////////////////////////////////////////////////////////////////////////
+unsigned int ActiveBaseSong = 0;
+boolean BaseSongPaused = false;
+
+boolean IsBaseBallSong(unsigned int songNum) {
+  return (songNum >= SOUND_EFFECT_BACKGROUND_SONG_1 &&
+          songNum <= SOUND_EFFECT_BACKGROUND_SONG_3);
+}
+
+unsigned int GetBaseBackgroundSongId() {
+  byte trackNum = CurrentBallInPlay - 1;
+  if (BallsPerGame != 3) {
+    trackNum = (CurrentBallInPlay > 1) ? ((CurrentBallInPlay == 5) ? 2 : 1) : 0;
+  }
+  return (SOUND_EFFECT_BACKGROUND_SONG_1 + trackNum) + ((unsigned int)SoundTrackNum - 1) * 100;
+}
+
 void PlayBackgroundSong(unsigned int songNum) {
 
   if (MusicVolume==0) return;
 
+  unsigned int mappedSong = songNum + ((unsigned int)SoundTrackNum - 1) * 100;
+
   if (DEBUG_MESSAGES) {
     char buf[128];
-    sprintf(buf, "Music = %d\n", songNum + ((unsigned int)SoundTrackNum-1)*100);
+    sprintf(buf, "Music = %d\n", mappedSong);
     Serial.write(buf);
   }
 
-  Audio.PlayBackgroundSong(songNum + ((unsigned int)SoundTrackNum-1)*100);
+  if (IsBaseBallSong(songNum)) {
+    ActiveBaseSong = mappedSong;
+    BaseSongPaused = false;
+    Audio.PlayBackgroundSong(mappedSong);
+  } else if (ActiveBaseSong != 0 && !BaseSongPaused) {
+    BaseSongPaused = true;
+    Audio.PauseBackgroundSong(mappedSong);
+  } else {
+    Audio.PlayBackgroundSong(mappedSong);
+  }
 }
 
 void RestoreBackgroundSong() {
@@ -2349,12 +2405,16 @@ void RestoreBackgroundSong() {
   } else if (StormMultiballReady[CurrentPlayer]) {
     PlayBackgroundSong(SOUND_EFFECT_BACKGROUND_STORM_READY);
   } else {
-    if (BallsPerGame == 3) {
-      PlayBackgroundSong(SOUND_EFFECT_BACKGROUND_SONG_1 + (CurrentBallInPlay - 1));
+    unsigned int baseSong = GetBaseBackgroundSongId();
+    if (BaseSongPaused && ActiveBaseSong == baseSong && MusicVolume > 0) {
+      BaseSongPaused = false;
+      Audio.ResumeBackgroundSong(baseSong);
+      Audio.SetMusicVolume(MusicVolume);
     } else {
       byte trackNum = CurrentBallInPlay - 1;
-      if (CurrentBallInPlay > 1 && CurrentBallInPlay < 5) trackNum = 1;
-      if (CurrentBallInPlay == 5) trackNum = 2;
+      if (BallsPerGame != 3) {
+        trackNum = (CurrentBallInPlay > 1) ? ((CurrentBallInPlay == 5) ? 2 : 1) : 0;
+      }
       PlayBackgroundSong(SOUND_EFFECT_BACKGROUND_SONG_1 + trackNum);
     }
   }
@@ -2900,6 +2960,9 @@ int InitGamePlay(boolean curStateChanged) {
       StormMultiballReady[count] = false;
       WizardModeReady[count] = false;
       FeaturesCompleted[count] = 0;
+      DropSequencesCompleted[count] = 0;
+      BonusTimeEarned[count] = false;
+      BonusTimePlayed[count] = false;
     }
     ShowPlayerScores(0xFF, false, false);
 
@@ -2973,6 +3036,9 @@ int InitGamePlay(boolean curStateChanged) {
   RPU_SetCoinLockout((Credits >= MaximumCredits) ? true : false);
 
   SamePlayerShootsAgain = false;
+  BonusTimeActive = false;
+  BonusTimeExpired = false;
+  BonusTimeEndTime = 0;
   CurrentBallInPlay = 1;
   if (CurrentNumPlayers == 0) CurrentNumPlayers = 1;
   CurrentPlayer = 0;
@@ -3001,7 +3067,13 @@ int InitNewBall(bool curStateChanged) {
   // If we're coming into this mode for the first time
   // then we have to do everything to set up the new ball
   if (curStateChanged) {
-    ClearCalloutQueue();
+    ActiveBaseSong = 0;
+    BaseSongPaused = false;
+    if (PreserveCalloutAcrossNewBall) {
+      PreserveCalloutAcrossNewBall = false;
+    } else {
+      ClearCalloutQueue();
+    }
     RPU_TurnOffAllLamps();
     BallFirstSwitchHitTime = 0;
 
@@ -3055,7 +3127,7 @@ int InitNewBall(bool curStateChanged) {
 
 
     BonusChangedTime = 0;
-    if (!(HoldoverAwards[CurrentPlayer]&HOLDOVER_BONUS)) Bonus[CurrentPlayer] = 1;
+    if (Bonus[CurrentPlayer] == 0) Bonus[CurrentPlayer] = 1;
     if (!(HoldoverAwards[CurrentPlayer]&HOLDOVER_BONUS_X)) BonusX[CurrentPlayer] = 1;
     ReturnLaneStatus[CurrentPlayer] = 0;           // Clears the 4 return/inlane rollovers
     BonusXIncreaseAvailable[CurrentPlayer] = 0;    // Clears any uncollected Bonus X on the loop
@@ -3120,7 +3192,13 @@ int InitNewBall(bool curStateChanged) {
     UpdatePlayerLocks();
 //    byte rallyNum = CurrentBallInPlay - 1;
 //    if (BallsPerGame>3) rallyNum = (CurrentBallInPlay>1) ? ((CurrentBallInPlay==5)?2:1) : 0;
-    PlayBackgroundSong(SOUND_EFFECT_RALLY_SONG_1);
+    if (BonusTimeActive) {
+      BonusTimeEndTime = 0;
+      BonusTimeExpired = false;
+      PlayBackgroundSong(SOUND_EFFECT_BACKGROUND_AFTER_MULTI);
+    } else {
+      PlayBackgroundSong(SOUND_EFFECT_RALLY_SONG_1);
+    }
   }
 
   if (CountBallsInTrough()<(TotalBallsLoaded-NumberOfBallsLocked)) {
@@ -3370,13 +3448,21 @@ int ManageGameMode() {
   }
 
 
-  boolean saucerHoldingBall = (Saucer1ScheduledEject != 0) || (Saucer2ScheduledEject != 0);
+  boolean saucerHoldingBall =
+      (Saucer1ScheduledEject != 0) ||
+      (Saucer2ScheduledEject != 0) ||
+      (UpperLockSwitchState[0] && !(MachineLocks & LOCK_1_ENGAGED)) ||
+      (UpperLockSwitchState[1] && !(MachineLocks & LOCK_2_ENGAGED));
 
   if (NumberOfBallsInPlay==1 && !saucerHoldingBall && !StormHasTwoBallsLocked()) {
     // If we drop into single ball and no saucer is holding a ball, turn off any multiballs running
     if (IsAnyMultiballRunning()) {
       boolean wasWizardMode = WizardModeRunning;
+      if (LoopMultiballRunning) {
+        QueueNotification(SOUND_EFFECT_VP_LOOP_MULTIBALL_OVER, 5);
+      }
       if (StormMultiballRunning) {
+        QueueNotification(SOUND_EFFECT_VP_STORM_MULTIBALL_OVER, 5);
         // Drop targets need to be reset at end of storm
         if (DropTargets1.GetStatus(false)) DropTargets1.ResetDropTargets(CurrentTime + 250, true);
         if (DropTargets2.GetStatus(false)) DropTargets2.ResetDropTargets(CurrentTime + 500, true);
@@ -3387,13 +3473,13 @@ int ManageGameMode() {
       }
 
       if (SpinnerMultiballRunning) {
+        QueueNotification(SOUND_EFFECT_VP_SPINNER_MULTIBALL_OVER, 5);
         TotalSpins[CurrentPlayer] = 0;
-        if (PlayfieldMultiplierExpiration == 0 && PlayfieldMultiplier > 1) {
-          PlayfieldMultiplier = 1;
-        }
       }
 
       ResetMultiballFlags();
+      PlayfieldMultiplierExpiration = 0;
+      PlayfieldMultiplier = 1;
 
       if (wasWizardMode) {
         RPU_TurnOffAllLamps();
@@ -3401,16 +3487,10 @@ int ManageGameMode() {
       }
 
       if (DEBUG_MESSAGES) Serial.write("Dropped multiballs because BIP=1\n");
-      if (SpinnerFrenzyEndTime) {
-        PlayBackgroundSong(SOUND_EFFECT_BACKGROUND_SPINNER_FRENZY);
-      } else if (DropTargetFrenzyEndTime) {
-        PlayBackgroundSong(SOUND_EFFECT_BACKGROUND_DROP_FRENZY);
-      } else {
-        PlayBackgroundSong(SOUND_EFFECT_BACKGROUND_AFTER_MULTI);
-      }
+      RestoreBackgroundSong();
     }
   } else if (NumberOfBallsInPlay > 1) {
-    if (MultiballBallSave==0) BallSaveEndTime = 0;
+    if (MultiballBallSave == 0 && !WizardModeRunning) BallSaveEndTime = 0;
   }
 
   if ((CurrentTime - LastSwitchHitTime) > 3000) TimersPaused = true;
@@ -3456,6 +3536,18 @@ int ManageGameMode() {
   if (LastSaucer1Hit && CurrentTime>(LastSaucer1Hit+600)) LastSaucer1Hit = 0;
   if (LastSaucer2Hit && CurrentTime>(LastSaucer2Hit+600)) LastSaucer2Hit = 0;
 
+  if (BonusTimeActive && BonusTimeEndTime != 0) {
+    if (CurrentTime < BonusTimeEndTime) {
+      BallSaveEndTime = BonusTimeEndTime;
+      ShowTimerInDisplay(BonusTimeEndTime - CurrentTime);
+    } else if (!BonusTimeExpired) {
+      BonusTimeExpired = true;
+      BallSaveEndTime = 0;
+      QueueNotification(SOUND_EFFECT_VP_BONUS_TIME_OVER, 8);
+      RPU_SetDisableFlippers(true);
+    }
+  }
+
   switch ( GameMode ) {
     case GAME_MODE_SKILL_SHOT:
       if (GameModeStartTime == 0) {
@@ -3467,7 +3559,13 @@ int ManageGameMode() {
 
       if (BallFirstSwitchHitTime != 0) {
         SetGameMode(GAME_MODE_UNSTRUCTURED_PLAY);
-        if (BallsPerGame==3) {
+        if (BonusTimeActive) {
+          unsigned long bonusTimeDuration = BONUS_TIME_DURATION_MS;
+          if (HoldoverAwards[CurrentPlayer] & HOLDOVER_TIMER_MULTIPLIER) bonusTimeDuration *= 2;
+          BonusTimeEndTime = CurrentTime + bonusTimeDuration;
+          PlayBackgroundSong(SOUND_EFFECT_BACKGROUND_AFTER_MULTI);
+          QueueNotification(SOUND_EFFECT_VP_BONUS_TIME_START, 10);
+        } else if (BallsPerGame==3) {
           PlayBackgroundSong(SOUND_EFFECT_BACKGROUND_SONG_1 + (CurrentBallInPlay-1));
         } else {
           byte trackNum = CurrentBallInPlay - 1;
@@ -3489,8 +3587,6 @@ int ManageGameMode() {
           Serial.write("Entering unstructured play\n");
         }
       }
-
-      CheckWizardModeStart();
 
       if (TimersPaused && IdleModeEnabled) {
         TicksCountedTowardsStatus += (CurrentTime - LastTimeThroughLoop);
@@ -3552,7 +3648,6 @@ int ManageGameMode() {
 
         if (GameModeStage==0 && CurrentTime>(GameModeStartTime+2000)) {
           GameModeStage = 1;
-          BallFirstSwitchHitTime = 0;
           NumberOfBallsLocked = CountBits(MachineLocks & LOCKS_ENGAGED_MASK);
           if (DEBUG_MESSAGES) {
             Serial.write("Set switch hit time to 0\n");
@@ -3595,7 +3690,6 @@ int ManageGameMode() {
         }
         if (GameModeStage==0 && CurrentTime>(GameModeStartTime+3000)) {
           GameModeStage = 1;
-          BallFirstSwitchHitTime = 0;
           NumberOfBallsLocked = CountBits(MachineLocks & LOCKS_ENGAGED_MASK);
           if (DEBUG_MESSAGES) {
             char buf[128];
@@ -3683,15 +3777,27 @@ int ManageGameMode() {
           Saucer1ScheduledEject = 0;
           Saucer2ScheduledEject = 0;
           GameModeStage = 0;
-          PlayBackgroundSong(SOUND_EFFECT_BACKGROUND_WIZARD);
-          QueueNotification(SOUND_EFFECT_VP_WIZARD_MODE_SERVE, 10);
 
-          WizardBallServed = AddABall(false, MultiballBallSave != 0);
+          NumberOfBallsLocked = 2;
+          NumberOfBallsInPlay = 0;
+          WizardBallServed = false;
+          WizardServeCalloutPlayed = false;
+        }
+        if (!WizardBallServed &&
+            (RPU_ReadSingleSwitchState(SW_TROUGH_1) +
+             RPU_ReadSingleSwitchState(SW_TROUGH_2) +
+             RPU_ReadSingleSwitchState(SW_TROUGH_3)) > 0) {
+          WizardBallServed = AddABall(false, false);
           if (WizardBallServed) {
             BallFirstSwitchHitTime = 0;
-            NumberOfBallsLocked = 2;
-            NumberOfBallsInPlay = 1;
+            GameModeEndTime = CurrentTime;
           }
+        }
+        if (!WizardServeCalloutPlayed &&
+            ((WizardBallServed && CurrentTime > (GameModeEndTime + 400)) ||
+             (!WizardBallServed && CurrentTime > (GameModeStartTime + 400)))) {
+          WizardServeCalloutPlayed = true;
+          QueueNotification(SOUND_EFFECT_VP_WIZARD_MODE_SERVE, 10);
         }
         specialAnimationRunning = true;
         ShowLampAnimation(0, 20, (CurrentTime - GameModeStartTime), 20, false, false);
@@ -3718,7 +3824,9 @@ int ManageGameMode() {
           WizardModeRunning = true;
           PlayfieldMultiplier = 4;
           PlayfieldMultiplierExpiration = CurrentTime + 60000;
-          if (MultiballBallSave == 0) BallSaveEndTime = 0;
+          if (BallSaveNumSeconds > 0) BallSaveEndTime = CurrentTime + ((unsigned long)BallSaveNumSeconds) * 3000;
+          else BallSaveEndTime = 0;
+          PlayBackgroundSong(SOUND_EFFECT_BACKGROUND_WIZARD);
           QueueNotification(SOUND_EFFECT_VP_WIZARD_MODE_START, 10);
           SetGameMode(GAME_MODE_WIZARD);
         }
@@ -3735,6 +3843,9 @@ int ManageGameMode() {
         break;
 
   }
+  if (GameMode != GAME_MODE_SKILL_SHOT) {
+    CheckWizardModeStart();
+  }
   if ( !specialAnimationRunning && NumTiltWarnings <= MaxTiltWarnings ) {
     ShowBonusXLamps();
     ShowPlayfieldMultiplierLamps();
@@ -3744,6 +3855,9 @@ int ManageGameMode() {
     ShowDropTargetLamps();
     ShowShootAgainLamps();
   }
+  if (NumTiltWarnings <= MaxTiltWarnings && GameMode == GAME_MODE_WIZARD && BallSaveEndTime && CurrentTime < BallSaveEndTime) {
+    ShowShootAgainLamps();
+  }
   UpdatePlayfieldDisplay();
   // Three types of display modes are shown here:
   // 1) score animation
@@ -3751,25 +3865,20 @@ int ManageGameMode() {
   // 3) normal scores
   if (ScoreAdditionAnimationStartTime != 0) {
     // Score animation
-    if ((CurrentTime - ScoreAdditionAnimationStartTime) < 2000) {
-      byte displayPhase = (CurrentTime - ScoreAdditionAnimationStartTime) / 60;
-      byte digitsToShow = 1 + displayPhase / 6;
-      if (digitsToShow > 6) digitsToShow = 6;
-      unsigned long scoreToShow = ScoreAdditionAnimation;
-      for (byte count = 0; count < (6 - digitsToShow); count++) {
-        scoreToShow = scoreToShow / 10;
-      }
-      if (scoreToShow == 0 || displayPhase % 2) scoreToShow = DISPLAY_OVERRIDE_BLANK_SCORE;
+    unsigned long holdDuration = (ScoreAdditionAnimation <= 25000) ? 1000 : 2000;
+    unsigned long countDuration = (ScoreAdditionAnimation <= 25000) ? 1500 : 3000;
+    unsigned long elapsedAnim = CurrentTime - ScoreAdditionAnimationStartTime;
+    if (elapsedAnim < holdDuration) {
       byte countdownDisplay = (1 + CurrentPlayer) % 4;
       for (byte count = 0; count < 4; count++) {
-        if (count == countdownDisplay) OverrideScoreDisplay(count, scoreToShow, DISPLAY_OVERRIDE_ANIMATION_NONE);
+        if (count == countdownDisplay) OverrideScoreDisplay(count, ScoreAdditionAnimation, DISPLAY_OVERRIDE_ANIMATION_NONE);
         else if (count != CurrentPlayer) OverrideScoreDisplay(count, DISPLAY_OVERRIDE_BLANK_SCORE, DISPLAY_OVERRIDE_ANIMATION_NONE);
       }
     } else {
       byte countdownDisplay = (1 + CurrentPlayer) % 4;
       unsigned long remainingScore = 0;
-      if ( (CurrentTime - ScoreAdditionAnimationStartTime) < 5000 ) {
-        remainingScore = (((CurrentTime - ScoreAdditionAnimationStartTime) - 2000) * ScoreAdditionAnimation) / 3000;
+      if (elapsedAnim < (holdDuration + countDuration)) {
+        remainingScore = ((elapsedAnim - holdDuration) * ScoreAdditionAnimation) / countDuration;
         if (PlayScoreAnimationTick>1 && (remainingScore / PlayScoreAnimationTick) != (LastRemainingAnimatedScoreShown / PlayScoreAnimationTick)) {
           LastRemainingAnimatedScoreShown = remainingScore;
           PlaySoundEffect(SOUND_EFFECT_SCORE_TICK);
@@ -3866,6 +3975,8 @@ int ManageGameMode() {
                 }
                 ShowPlayerScores(0xFF, false, false);
                 ClearCalloutQueue();
+                ActiveBaseSong = 0;
+                BaseSongPaused = false;
 
                 // Play the dropping pitch shift when music is audible and the ball wasn't tilted
                 if (MusicVolume > 0 && NumTiltWarnings <= MaxTiltWarnings) {
@@ -4168,12 +4279,21 @@ void HandleSaucerDownSwitch(byte switchIndex) {
       Serial.write(buf);
     }
 
-    if (NumberOfBallsInPlay<2 && (PlayerLockStatus[CurrentPlayer] & (LOCK_1_AVAILABLE<<switchIndex))) {
+    if (NumberOfBallsInPlay<2 && !WaitingForFifthFeatureToEnd() &&
+        (PlayerLockStatus[CurrentPlayer] & (LOCK_1_AVAILABLE<<switchIndex))) {
       // Our lock is available, so we should lock
-      LockBall(switchIndex, false);
+      LockBall(switchIndex, true);
+      BallFirstSwitchHitTime = 0;
       QueueNotification(SOUND_EFFECT_VP_BALL_LOCKED, 10);
       if (CountBits(PlayerLockStatus[CurrentPlayer]&LOCKS_ENGAGED_MASK)==1) SetGameMode(GAME_MODE_LOCK_SEQUENCE_1);
       else SetGameMode(GAME_MODE_LOCK_SEQUENCE_2);
+      boolean enteringWizardServe =
+        WizardModeReady[CurrentPlayer] &&
+        ((PlayerLockStatus[CurrentPlayer] & LOCKS_ENGAGED_MASK) == LOCKS_ENGAGED_MASK) &&
+        ((MachineLocks & LOCKS_ENGAGED_MASK) == LOCKS_ENGAGED_MASK);
+      if (!enteringWizardServe && CountBallsInTrough() > 0) {
+        RPU_PushToTimedSolenoidStack(SOL_BALL_SERVE, BALL_SERVE_SOLENOID_TIME, CurrentTime + 600);
+      }
 
       if (DEBUG_MESSAGES) {
         char buf[128];
@@ -4304,12 +4424,13 @@ boolean AwardCombo(byte comboFlag) {
       HoldoverAwards[CurrentPlayer] |= HOLDOVER_BONUS_X;
       QueueNotification(SOUND_EFFECT_VP_BONUS_X_HELD, 5);
     } else if (numCombos==6) {
-      HoldoverAwards[CurrentPlayer] |= HOLDOVER_BONUS;      
-      QueueNotification(SOUND_EFFECT_VP_BONUS_HELD, 5);
-    } else if (numCombos==8) {
-      FeaturesCompleted[CurrentPlayer] |= FEATURE_ALL_COMBOS;
       HoldoverAwards[CurrentPlayer] |= HOLDOVER_TIMER_MULTIPLIER;
       QueueNotification(SOUND_EFFECT_VP_TIMERS_DOUBLED, 5);
+    } else if (numCombos==8) {
+      FeaturesCompleted[CurrentPlayer] |= FEATURE_ALL_COMBOS;
+      unsigned long bonusCollect = (unsigned long)Bonus[CurrentPlayer] * (unsigned long)BonusX[CurrentPlayer] * 1000;
+      StartScoreAnimation(bonusCollect);
+      PlaySoundEffect(SOUND_EFFECT_BONUS_COLLECT);
     }
     
     return true;    
@@ -4353,6 +4474,8 @@ int HandleSystemSwitches(int curState, byte switchHit) {
         NumTiltWarnings += 1;
         if (NumTiltWarnings > MaxTiltWarnings) {
           Audio.StopAllAudio();
+          ActiveBaseSong = 0;
+          BaseSongPaused = false;
           ClearCalloutQueue();
           RPU_DisableSolenoidStack();
           RPU_SetDisableFlippers(true);
@@ -4393,6 +4516,8 @@ boolean HandleDropTarget(byte bankNum, byte switchHit) {
 
   if (numTargetsDown==0) return false; // dupe hit -- ignore
 
+  AddToBonus(numTargetsDown);
+
   boolean centerTargetHit = (switchHit == SW_DROP_1_2 || switchHit == SW_DROP_2_2 || switchHit == SW_DROP_3_2);
 
   if (centerTargetHit && ExtraBallLit[CurrentPlayer] && bankNum == ExtraBallBank[CurrentPlayer]) {
@@ -4402,11 +4527,10 @@ boolean HandleDropTarget(byte bankNum, byte switchHit) {
   }
 
   if (StormMultiballRunning) {
-    AddToBonus(numTargetsDown);
     CurrentScores[CurrentPlayer] += PlayfieldMultiplier * 1000;
     boolean cleared = curBank->CheckIfBankCleared();
     if (cleared) {
-      if (BonusXIncreaseAvailable[CurrentPlayer]<4) BonusXIncreaseAvailable[CurrentPlayer] += 1;
+      SpotReturnLane();
       // Check to see if all are cleared
       if (DropTargets1.CheckIfBankCleared() && DropTargets2.CheckIfBankCleared() && DropTargets3.CheckIfBankCleared()) {
         CurrentScores[CurrentPlayer] += PlayfieldMultiplier * 2 * DROP_TARGET_JACKPOT_VALUE;
@@ -4427,7 +4551,6 @@ boolean HandleDropTarget(byte bankNum, byte switchHit) {
 
 
   } else if (DropTargetMode[CurrentPlayer]==DROP_TARGETS_IN_ORDER) {
-    AddToBonus(numTargetsDown);
     CurrentScores[CurrentPlayer] += PlayfieldMultiplier * 100;
 
     if (DropTargetRoaming[CurrentPlayer] && bankNum == DropTargetStage[CurrentPlayer]) {
@@ -4450,7 +4573,7 @@ boolean HandleDropTarget(byte bankNum, byte switchHit) {
 
     boolean cleared = curBank->CheckIfBankCleared();
     if (cleared) {
-      if (LoopMultiballRunning || SpinnerMultiballRunning) { if (BonusXIncreaseAvailable[CurrentPlayer]<4) BonusXIncreaseAvailable[CurrentPlayer] += 1; } else SpotReturnLane();
+      SpotReturnLane();
       if (!DropTargetRoaming[CurrentPlayer] && bankNum==DropTargetStage[CurrentPlayer]) {
         DropTargetBanksCleared[CurrentPlayer] += 1;
         if (DropTargetBanksCleared[CurrentPlayer] < 3) {
@@ -4462,6 +4585,11 @@ boolean HandleDropTarget(byte bankNum, byte switchHit) {
             QueueNotification(SOUND_EFFECT_VP_DROP_TARGET_FRENZY_READY, 4);
           }
         } else if (FeaturesCompleted[CurrentPlayer] & FEATURE_DROP_TARGET_FRENZY) {
+          DropSequencesCompleted[CurrentPlayer] += 1;
+          if (!BonusTimeEarned[CurrentPlayer] && DropSequencesUntilBonusTime > 0 && DropSequencesCompleted[CurrentPlayer] >= DropSequencesUntilBonusTime) {
+            BonusTimeEarned[CurrentPlayer] = true;
+            QueueNotification(SOUND_EFFECT_VP_BONUS_TIME_EARNED, 8);
+          }
           DropTargetStage[CurrentPlayer] = 0;
           DropTargetBanksCleared[CurrentPlayer] = 0;
           DropTargetRoaming[CurrentPlayer] = true;
@@ -4471,6 +4599,11 @@ boolean HandleDropTarget(byte bankNum, byte switchHit) {
           DropTargetResetTime[bankNum] = 0;
           PlaySoundEffect(SOUND_EFFECT_DROP_TARGET_STAGE_COMPLETE);
         } else {
+          DropSequencesCompleted[CurrentPlayer] += 1;
+          if (!BonusTimeEarned[CurrentPlayer] && DropSequencesUntilBonusTime > 0 && DropSequencesCompleted[CurrentPlayer] >= DropSequencesUntilBonusTime) {
+            BonusTimeEarned[CurrentPlayer] = true;
+            QueueNotification(SOUND_EFFECT_VP_BONUS_TIME_EARNED, 8);
+          }
           FeaturesCompleted[CurrentPlayer] |= FEATURE_DROP_TARGET_FRENZY;
           CheckFeatureExtraBall();
           DropTargetStage[CurrentPlayer] = 0;
@@ -4507,11 +4640,10 @@ boolean HandleDropTarget(byte bankNum, byte switchHit) {
     }
 
   } else if (DropTargetMode[CurrentPlayer]==DROP_TARGETS_FRENZY) {
-    AddToBonus(numTargetsDown);
     CurrentScores[CurrentPlayer] += PlayfieldMultiplier * 2500;
     boolean cleared = curBank->CheckIfBankCleared();
     if (cleared) {
-      if (LoopMultiballRunning || SpinnerMultiballRunning) { if (BonusXIncreaseAvailable[CurrentPlayer]<4) BonusXIncreaseAvailable[CurrentPlayer] += 1; } else SpotReturnLane();
+      SpotReturnLane();
       curBank->ResetDropTargets(CurrentTime + 500, true);
       DropTargetResetTime[bankNum] = 0;
       PlaySoundEffect(SOUND_EFFECT_DROP_TARGET_RESET);
@@ -4541,18 +4673,22 @@ boolean HandleDropTarget(byte bankNum, byte switchHit) {
     }
 
     if (!DropTargetRoaming[CurrentPlayer] && bankNum==DropTargetStage[CurrentPlayer]) {
-      AddToBonus(numTargetsDown);
       CurrentScores[CurrentPlayer] += PlayfieldMultiplier * 1000;
 
       boolean cleared = curBank->CheckIfBankCleared();
       if (cleared) {
-        if (LoopMultiballRunning || SpinnerMultiballRunning) { if (BonusXIncreaseAvailable[CurrentPlayer]<4) BonusXIncreaseAvailable[CurrentPlayer] += 1; } else SpotReturnLane();
+        SpotReturnLane();
         DropTargetBanksCleared[CurrentPlayer] += 1;
 
         if (DropTargetBanksCleared[CurrentPlayer] < 3) {
           DropTargetStage[CurrentPlayer] = (DropTargetStage[CurrentPlayer] + 1) % 3;
           DropTargetResetTime[bankNum] = 0;
         } else {
+          DropSequencesCompleted[CurrentPlayer] += 1;
+          if (!BonusTimeEarned[CurrentPlayer] && DropSequencesUntilBonusTime > 0 && DropSequencesCompleted[CurrentPlayer] >= DropSequencesUntilBonusTime) {
+            BonusTimeEarned[CurrentPlayer] = true;
+            QueueNotification(SOUND_EFFECT_VP_BONUS_TIME_EARNED, 8);
+          }
           DropTargetStage[CurrentPlayer] = 0;
           DropTargetBanksCleared[CurrentPlayer] = 0;
           DropTargetRoaming[CurrentPlayer] = true;
@@ -4647,6 +4783,8 @@ void HandleSpinnerMultiball() {
       IncreasePlayfieldMultiplier(15000);
 
       ReleaseLockedBall(1);
+      byte ballsAccountedFor = NumberOfBallsLocked + CountBallsInTrough();
+      NumberOfBallsInPlay = (TotalBallsLoaded > ballsAccountedFor) ? (TotalBallsLoaded - ballsAccountedFor) : 2;
 
       // Relinquish locked standups
       StandupHits[CurrentPlayer] &= ~STANDUPS_FOR_LOCK_2;
@@ -4759,6 +4897,11 @@ void HandleLoopSpinnerAlternation(byte switchHit) {
 }
 
 
+boolean WaitingForFifthFeatureToEnd() {
+  return (CountBits(FeaturesCompleted[CurrentPlayer] & ELIGIBLE_EB_FEATURES) >= 5) &&
+         IsAnyEligibleFeatureActive();
+}
+
 void UpdateLocksBasedOnStandups(unsigned int startingHits) {
 
   boolean multiballRunning = LoopMultiballRunning || SpinnerMultiballRunning || StormMultiballRunning || JailBreakMultiballRunning;
@@ -4816,6 +4959,7 @@ void UpdateLocksBasedOnStandups(unsigned int startingHits) {
 
 
 void SpotStandupTarget(byte targetBank) {
+  if (WaitingForFifthFeatureToEnd()) return;
   if (!WizardModeReady[CurrentPlayer]) {
     if (FeaturesCompleted[CurrentPlayer] & FEATURE_STORM_MULTIBALL) return;
     if ((FeaturesCompleted[CurrentPlayer] & FEATURE_LOOP_MULTIBALL) && targetBank==0) return;
@@ -4900,19 +5044,7 @@ void HandleStandupTarget(byte switchHit) {
     // If we hit a lit target w/storm ready, start storm
     if (StormMultiballReady[CurrentPlayer]) {
       FeaturesCompleted[CurrentPlayer] |= FEATURE_STORM_MULTIBALL;
-      boolean wizardQualifiedNow =
-        CountBits(FeaturesCompleted[CurrentPlayer] & ELIGIBLE_EB_FEATURES) >= 5;
-
-      if (wizardQualifiedNow) {
-        WizardModeReady[CurrentPlayer] = true;
-        StormMultiballReady[CurrentPlayer] = false;
-        StandupHits[CurrentPlayer] &= ~STANDUPS_FOR_LOCK_1;
-        StandupHits[CurrentPlayer] &= ~STANDUPS_FOR_LOCK_2;
-        QueueNotification(SOUND_EFFECT_VP_WIZARD_MODE_READY, 10);
-        StartWizardMode();
-        return;
-      }
-
+      StormMultiballRunning = true;
       QueueNotification(SOUND_EFFECT_VP_STORM_MULTIBALL_START, 10);
       CheckFeatureExtraBall();
 
@@ -4931,7 +5063,6 @@ void HandleStandupTarget(byte switchHit) {
       if (DropTargets3.GetStatus(false)) DropTargets3.ResetDropTargets(CurrentTime + 750, true);
 
       StormMultiballReady[CurrentPlayer] = false;
-      StormMultiballRunning = true;
       if (MultiballBallSave) {
         BallSaveEndTime = CurrentTime + ((unsigned long)BallSaveNumSeconds)*1000;
       }
@@ -4941,9 +5072,10 @@ void HandleStandupTarget(byte switchHit) {
     // Hitting target for first time
     CurrentScores[CurrentPlayer] += PlayfieldMultiplier * 100 * targetAlreadyFlashingMultiplier;
     PlaySoundEffect(SOUND_EFFECT_STANDUP);
-    StandupHits[CurrentPlayer] |= targetBit;
-
-    UpdateLocksBasedOnStandups(startingHits);
+    if (!WaitingForFifthFeatureToEnd()) {
+      StandupHits[CurrentPlayer] |= targetBit;
+      UpdateLocksBasedOnStandups(startingHits);
+    }
   }
   
 }
@@ -5187,28 +5319,51 @@ void StartWizardMode() {
   SetGameMode(GAME_MODE_WIZARD_SERVE);
 }
 
-void CheckWizardModeStart() {
+boolean IsAnyEligibleFeatureActive() {
+  return (DropTargetFrenzyEndTime != 0) ||
+         (SpinnerFrenzyEndTime != 0) ||
+         LoopMultiballRunning ||
+         SpinnerMultiballRunning ||
+         StormMultiballRunning;
+}
+
+boolean CurrentPlayerHasMorePlay() {
+  if (SamePlayerShootsAgain) return true;
+  if (CurrentBallInPlay < BallsPerGame) return true;
+  if (DropSequencesUntilBonusTime > 0 &&
+      BonusTimeEarned[CurrentPlayer] &&
+      !BonusTimePlayed[CurrentPlayer]) {
+    return true;
+  }
+  return false;
+}
+
+void CheckWizardModeStart(boolean allowOnBallOver) {
   if (WizardModeRunning || GameMode == GAME_MODE_WIZARD_SERVE) return;
 
   if (!WizardModeReady[CurrentPlayer] &&
-      CountBits(FeaturesCompleted[CurrentPlayer] & ELIGIBLE_EB_FEATURES) >= 5) {
+      CountBits(FeaturesCompleted[CurrentPlayer] & ELIGIBLE_EB_FEATURES) >= 5 &&
+      !IsAnyEligibleFeatureActive()) {
     WizardModeReady[CurrentPlayer] = true;
+    PlaySoundEffect(SOUND_EFFECT_DROP_TARGET_MODE_COMPLETE);
     QueueNotification(SOUND_EFFECT_VP_WIZARD_MODE_READY, 8);
+    return;
   }
+
+  if (allowOnBallOver) return;
 
   boolean twoBallsLocked =
     ((PlayerLockStatus[CurrentPlayer] & LOCKS_ENGAGED_MASK) == LOCKS_ENGAGED_MASK) &&
     ((MachineLocks & LOCKS_ENGAGED_MASK) == LOCKS_ENGAGED_MASK);
 
-  if (WizardModeReady[CurrentPlayer] && twoBallsLocked &&
+  if (WizardModeReady[CurrentPlayer] && !StormMultiballReady[CurrentPlayer] &&
+      twoBallsLocked &&
       NumberOfBallsInPlay < 2 && !IsAnyMultiballRunning()) {
     StartWizardMode();
   }
 }
 
 void CheckFeatureExtraBall() {
-  CheckWizardModeStart();
-
   if (TournamentScoring || ExtraBallCollected || ExtraBallLit[CurrentPlayer] || ExtraBallFeatureAwarded[CurrentPlayer]) {
     return;
   }
@@ -5242,8 +5397,30 @@ int RunGamePlayMode(int curState, boolean curStateChanged) {
   } else if (curState == MACHINE_STATE_BALL_OVER) {
     STORM23_SetDisplayCredits(Credits, !FreePlayMode);
 
+    if (BonusTimeActive) {
+      BonusTimeActive = false;
+      BonusTimeExpired = false;
+      BonusTimeEndTime = 0;
+    }
+
+    // End any eligible feature still active when this ball drained
+    DropTargetFrenzyEndTime = 0;
+    SpinnerFrenzyEndTime = 0;
+    ResetMultiballFlags();
+
+    if (!WizardModeReady[CurrentPlayer] && CurrentPlayerHasMorePlay()) {
+      CheckWizardModeStart(true);
+      if (WizardModeReady[CurrentPlayer]) {
+        PreserveCalloutAcrossNewBall = true;
+      }
+    }
+
     if (SamePlayerShootsAgain) {
       QueueNotification(SOUND_EFFECT_VP_SHOOT_AGAIN, 10);
+      returnState = MACHINE_STATE_INIT_NEW_BALL;
+    } else if (CurrentBallInPlay >= BallsPerGame && DropSequencesUntilBonusTime > 0 && BonusTimeEarned[CurrentPlayer] && !BonusTimePlayed[CurrentPlayer]) {
+      BonusTimePlayed[CurrentPlayer] = true;
+      BonusTimeActive = true;
       returnState = MACHINE_STATE_INIT_NEW_BALL;
     } else {
 
