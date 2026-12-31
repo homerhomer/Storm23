@@ -483,6 +483,13 @@ boolean IsAnyMultiballRunning() {
 }
 
 void CheckWizardModeStart(boolean allowOnBallOver = false);
+boolean WaitingForFifthFeatureToEnd();
+void ResetFeatureReminderTimer();
+void QueueFeatureReadyCallout(unsigned int soundId, byte priority = 5);
+void QueueLockFeatureAvailableCallout(byte lockIndex);
+#define FEATURE_READY_REMINDER_MS 15000
+unsigned long LastFeatureReminderTime = 0;
+byte NextFeatureReminderIndex = 0;
 
 extern boolean UpperLockSwitchState[2];
 extern unsigned long Saucer1ScheduledEject;
@@ -1917,12 +1924,14 @@ void UpdatePlayerLocks() {
     // Check to see if a ready lock has been filled by someone else
     if ( (curLockReadyStatus & LOCK_1_AVAILABLE) && (MachineLocks & LOCK_1_ENGAGED) ) {
       QueueNotification(SOUND_EFFECT_VP_BALL_1_LOCKED, 8);
+      QueueLockFeatureAvailableCallout(0);
       PlayerLockStatus[CurrentPlayer] |= LOCK_1_ENGAGED;
       PlayerLockStatus[CurrentPlayer] &= ~LOCK_1_AVAILABLE;
     }
 
     if ( (curLockReadyStatus & LOCK_2_AVAILABLE) && (MachineLocks & LOCK_2_ENGAGED) ) {
       QueueNotification(SOUND_EFFECT_VP_BALL_2_LOCKED, 8);
+      QueueLockFeatureAvailableCallout(1);
       PlayerLockStatus[CurrentPlayer] |= LOCK_2_ENGAGED;
       PlayerLockStatus[CurrentPlayer] &= ~LOCK_2_AVAILABLE;
     }  
@@ -3041,6 +3050,8 @@ int InitNewBall(bool curStateChanged) {
     BallSaveEndTime = 0;
     IdleMode = IDLE_MODE_NONE;
     BallSearchCyclesCompleted = 0;
+    LastFeatureReminderTime = CurrentTime;
+    NextFeatureReminderIndex = 0;
 
     LastLeftInlane = 0;
     LastRightInlane = 0;
@@ -3243,6 +3254,105 @@ byte GIFlashIndex = 0;
 unsigned long GIFlashTimer = 0;
 unsigned int GIFlashChangeState[NUM_GI_FLASH_SEQUENCE_ENTRIES] = {1000, 1250, 2000, 2250, 3000, 3300, 3500, 3900, 5000, 6500};
 boolean StormAddABallServed = false;
+
+
+
+void ResetFeatureReminderTimer() {
+  LastFeatureReminderTime = CurrentTime;
+}
+
+void QueueFeatureReadyCallout(unsigned int soundId, byte priority) {
+  QueueNotification(soundId, priority);
+  ResetFeatureReminderTimer();
+}
+
+void QueueLockFeatureAvailableCallout(byte lockIndex) {
+  if (lockIndex == 0 && !(FeaturesCompleted[CurrentPlayer] & FEATURE_LOOP_MULTIBALL)) {
+    QueueFeatureReadyCallout(SOUND_EFFECT_VP_LOOP_MULTIBALL_READY, 8);
+  } else if (lockIndex == 1 && !(FeaturesCompleted[CurrentPlayer] & FEATURE_SPINNER_MULTIBALL)) {
+    QueueFeatureReadyCallout(SOUND_EFFECT_VP_SPINNER_MULTIBALL_READY, 8);
+  }
+}
+
+unsigned int GetNextAvailableFeatureCallout() {
+  const byte numSlots = 8;
+  byte spinnerAlternationsNeeded = 6 + AlternationMode[CurrentPlayer] * 2;
+  boolean lockFeatureBlocked =
+      StormMultiballReady[CurrentPlayer] ||
+      WizardModeReady[CurrentPlayer] ||
+      WaitingForFifthFeatureToEnd();
+
+  for (byte offset = 0; offset < numSlots; offset++) {
+    byte slot = (NextFeatureReminderIndex + offset) % numSlots;
+    unsigned int soundId = 0;
+
+    if (slot == 0 &&
+        !lockFeatureBlocked &&
+        (PlayerLockStatus[CurrentPlayer] & LOCK_1_ENGAGED) &&
+        (MachineLocks & LOCK_1_ENGAGED) &&
+        !(FeaturesCompleted[CurrentPlayer] & FEATURE_LOOP_MULTIBALL)) {
+      soundId = SOUND_EFFECT_VP_LOOP_MULTIBALL_READY;
+    } else if (slot == 1 &&
+               !lockFeatureBlocked &&
+               (PlayerLockStatus[CurrentPlayer] & LOCK_2_ENGAGED) &&
+               (MachineLocks & LOCK_2_ENGAGED) &&
+               !(FeaturesCompleted[CurrentPlayer] & FEATURE_SPINNER_MULTIBALL)) {
+      soundId = SOUND_EFFECT_VP_SPINNER_MULTIBALL_READY;
+    } else if (slot == 2 && StormMultiballReady[CurrentPlayer]) {
+      soundId = SOUND_EFFECT_VP_STORM_MULTIBALL_READY;
+    } else if (slot == 3 &&
+               WizardModeReady[CurrentPlayer] &&
+               !StormMultiballReady[CurrentPlayer]) {
+      soundId = SOUND_EFFECT_VP_WIZARD_MODE_READY;
+    } else if (slot == 4 &&
+               DropTargetMode[CurrentPlayer] == DROP_TARGETS_IN_ORDER &&
+               !DropTargetRoaming[CurrentPlayer] &&
+               DropTargetBanksCleared[CurrentPlayer] == 2 &&
+               !(FeaturesCompleted[CurrentPlayer] & FEATURE_DROP_TARGET_FRENZY)) {
+      soundId = SOUND_EFFECT_VP_DROP_TARGET_FRENZY_READY;
+    } else if (slot == 5 &&
+               SpinnerFrenzyEndTime == 0 &&
+               !(FeaturesCompleted[CurrentPlayer] & FEATURE_SPINNER_FRENZY) &&
+               LoopSpinnerAlternation == (spinnerAlternationsNeeded - 1)) {
+      soundId = SOUND_EFFECT_VP_SPINNER_FRENZY_READY;
+    } else if (slot == 6 &&
+               !lockFeatureBlocked &&
+               (PlayerLockStatus[CurrentPlayer] & LOCK_1_AVAILABLE) &&
+               !(PlayerLockStatus[CurrentPlayer] & LOCK_1_ENGAGED) &&
+               !(FeaturesCompleted[CurrentPlayer] & FEATURE_STORM_MULTIBALL)) {
+      soundId = SOUND_EFFECT_VP_LOCK_1_READY;
+    } else if (slot == 7 &&
+               !lockFeatureBlocked &&
+               (PlayerLockStatus[CurrentPlayer] & LOCK_2_AVAILABLE) &&
+               !(PlayerLockStatus[CurrentPlayer] & LOCK_2_ENGAGED) &&
+               !(FeaturesCompleted[CurrentPlayer] & FEATURE_STORM_MULTIBALL)) {
+      soundId = SOUND_EFFECT_VP_LOCK_2_READY;
+    }
+
+    if (soundId != 0) {
+      NextFeatureReminderIndex = (slot + 1) % numSlots;
+      return soundId;
+    }
+  }
+  return 0;
+}
+
+void UpdateFeatureReadyReminders() {
+  if (CalloutsVolume == 0) return;
+  if (SoundSelector < 3 || SoundSelector == 4 || SoundSelector == 7 || SoundSelector == 9) return;
+  if (GameMode != GAME_MODE_UNSTRUCTURED_PLAY) return;
+  if (BallFirstSwitchHitTime == 0 || BallTimeInTrough != 0) return;
+  if (IsAnyMultiballRunning()) return;
+  if (NumTiltWarnings > MaxTiltWarnings) return;
+  if (CalloutQueueCount > 0 || CurrentTime < NextCalloutAllowedTime) return;
+  if ((CurrentTime - LastFeatureReminderTime) < FEATURE_READY_REMINDER_MS) return;
+
+  unsigned int soundId = GetNextAvailableFeatureCallout();
+  if (soundId != 0) {
+    QueueNotification(soundId, 4);
+    LastFeatureReminderTime = CurrentTime;
+  }
+}
 
 
 // This function manages all timers, flags, and lights
@@ -3608,7 +3718,7 @@ int ManageGameMode() {
             StormLampsLastChange = CurrentTime;
             StandupHits[CurrentPlayer] = STANDUP_1;
             if (!IsAnyMultiballRunning()) {
-              QueueNotification(SOUND_EFFECT_VP_STORM_MULTIBALL_READY, 5);
+              QueueFeatureReadyCallout(SOUND_EFFECT_VP_STORM_MULTIBALL_READY, 5);
             }
           }
           SetGameMode(GAME_MODE_UNSTRUCTURED_PLAY);
@@ -3898,6 +4008,7 @@ int ManageGameMode() {
   } else {
     BallTimeInTrough = 0;
   }
+  UpdateFeatureReadyReminders();
   LastTimeThroughLoop = CurrentTime;
   return returnState;
 }
@@ -4186,6 +4297,7 @@ void HandleSaucerDownSwitch(byte switchIndex) {
       LockBall(switchIndex, true);
       BallFirstSwitchHitTime = 0;
       QueueNotification(SOUND_EFFECT_VP_BALL_LOCKED, 10);
+      QueueLockFeatureAvailableCallout(switchIndex);
       if (CountBits(PlayerLockStatus[CurrentPlayer]&LOCKS_ENGAGED_MASK)==1) SetGameMode(GAME_MODE_LOCK_SEQUENCE_1);
       else SetGameMode(GAME_MODE_LOCK_SEQUENCE_2);
       boolean enteringWizardServe =
@@ -4506,7 +4618,7 @@ boolean HandleDropTarget(byte bankNum, byte switchHit) {
           DropTargetResetTime[bankNum] = 0;
           PlaySoundEffect(SOUND_EFFECT_DROP_TARGET_STAGE_COMPLETE);
           if (DropTargetBanksCleared[CurrentPlayer] == 2 && !IsAnyMultiballRunning()) {
-            QueueNotification(SOUND_EFFECT_VP_DROP_TARGET_FRENZY_READY, 4);
+            QueueFeatureReadyCallout(SOUND_EFFECT_VP_DROP_TARGET_FRENZY_READY, 4);
           }
         } else {
           CompleteDropSequence();
@@ -4700,10 +4812,6 @@ void HandleLoopMultiball() {
     LoopMultiballCounter += 1;
     LoopMultiballCountChangedTime = CurrentTime;
 
-    if (LoopMultiballCounter == (LoopMulitballGoal[CurrentPlayer] - 1) && !IsAnyMultiballRunning()) {
-      QueueNotification(SOUND_EFFECT_VP_LOOP_MULTIBALL_READY, 5);
-    }
-
     if (LoopMultiballCounter==LoopMulitballGoal[CurrentPlayer]) {
       FeaturesCompleted[CurrentPlayer] |= FEATURE_LOOP_MULTIBALL;
       CheckFeatureExtraBall();
@@ -4755,7 +4863,7 @@ void HandleLoopSpinnerAlternation(byte switchHit) {
       LoopSpinnerAlternation += 1;
       PlaySoundEffect(SOUND_EFFECT_ALTERNATION_ADVANCE);
       if (LoopSpinnerAlternation == (numAlternationsNeeded - 1) && !IsAnyMultiballRunning()) {
-        QueueNotification(SOUND_EFFECT_VP_SPINNER_FRENZY_READY, 4);
+        QueueFeatureReadyCallout(SOUND_EFFECT_VP_SPINNER_FRENZY_READY, 4);
       }
     }
   } else {
@@ -4765,7 +4873,7 @@ void HandleLoopSpinnerAlternation(byte switchHit) {
       PlaySoundEffect(SOUND_EFFECT_ALTERNATION_ADVANCE);
       SpinnerLitEndTime = CurrentTime + 5000;
       if (LoopSpinnerAlternation == (numAlternationsNeeded - 1) && !IsAnyMultiballRunning()) {
-        QueueNotification(SOUND_EFFECT_VP_SPINNER_FRENZY_READY, 4);
+        QueueFeatureReadyCallout(SOUND_EFFECT_VP_SPINNER_FRENZY_READY, 4);
       }
     }
   }
@@ -4813,9 +4921,10 @@ void UpdateLocksBasedOnStandups(unsigned int startingHits) {
         // Ball is already there during single-ball play, so announce lock
         QueueNotification(SOUND_EFFECT_VP_BALL_1_LOCKED, 10);
         LockBall(0);
+        QueueLockFeatureAvailableCallout(0);
       } else {
         // Announce lock ready (or silently qualify if multiball is active)
-        if (!multiballRunning) QueueNotification(SOUND_EFFECT_VP_LOCK_1_READY, 10);
+        if (!multiballRunning) QueueFeatureReadyCallout(SOUND_EFFECT_VP_LOCK_1_READY, 10);
         PlayerLockStatus[CurrentPlayer] |= LOCK_1_AVAILABLE;
       }
       // --- END OF STEP 2 FIX (LOCK 1) ---
@@ -4836,9 +4945,10 @@ void UpdateLocksBasedOnStandups(unsigned int startingHits) {
         // Ball is already there during single-ball play, so announce lock
         QueueNotification(SOUND_EFFECT_VP_BALL_2_LOCKED, 10);
         LockBall(1);
+        QueueLockFeatureAvailableCallout(1);
       } else {
         // Announce lock ready (or silently qualify if multiball is active)
-        if (!multiballRunning) QueueNotification(SOUND_EFFECT_VP_LOCK_2_READY, 10);
+        if (!multiballRunning) QueueFeatureReadyCallout(SOUND_EFFECT_VP_LOCK_2_READY, 10);
         PlayerLockStatus[CurrentPlayer] |= LOCK_2_AVAILABLE;
       }
       // --- END OF STEP 2 FIX (LOCK 2) ---
@@ -5244,7 +5354,7 @@ void CheckWizardModeStart(boolean allowOnBallOver) {
       !IsAnyEligibleFeatureActive()) {
     WizardModeReady[CurrentPlayer] = true;
     PlaySoundEffect(SOUND_EFFECT_DROP_TARGET_MODE_COMPLETE);
-    QueueNotification(SOUND_EFFECT_VP_WIZARD_MODE_READY, 8);
+    QueueFeatureReadyCallout(SOUND_EFFECT_VP_WIZARD_MODE_READY, 8);
     return;
   }
 
