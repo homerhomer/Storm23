@@ -881,6 +881,9 @@ byte StormLampAnimIndex = 0;
 void ShowStandupLamps() {
 
     if (GameMode==GAME_MODE_SKILL_SHOT) {
+      // targetNum runs 0..4 across LAMP_TARGET_3..7 (0-based standup indices 2..6).
+      // SkillShotTarget uses that same 2..6 index to match targetIndex in HandleStandupTarget().
+      // specialAnimationRunning is always false in GAME_MODE_SKILL_SHOT, so this updates every loop.
       byte targetNum = ((CurrentTime-GameModeStartTime)/(650 - ((unsigned long)CurrentBallInPlay)*100))%8;
       if (targetNum>4) targetNum = 8 - targetNum;
       SkillShotTarget = targetNum + 2;
@@ -2146,6 +2149,7 @@ int RunSelfTest(int curState, boolean curStateChanged) {
           CurrentAdjustmentStorageByte = EEPROM_FREE_PLAY_BYTE;
           break;
         case MACHINE_STATE_ADJUST_BALL_SAVE:
+          // Intentionally inherits AdjustmentValues[0] = 0 set above the switch -> {0, 5, 10, 15, 20}.
           AdjustmentType = ADJ_TYPE_LIST;
           NumAdjustmentValues = 5;
           AdjustmentValues[1] = 5;
@@ -2156,6 +2160,9 @@ int RunSelfTest(int curState, boolean curStateChanged) {
           CurrentAdjustmentStorageByte = EEPROM_BALL_SAVE_BYTE;
           break;
         case MACHINE_STATE_ADJUST_SOUND_SELECTOR:
+          // Intentionally inherits AdjustmentValues[0] = 0 set above the switch -> {0, 6, 7, 8, 9}.
+          // Note: ReadStoredParameters() defaults fresh EEPROM byte 102 to 3, so the first press
+          // finds no list match and snaps to index 0.
           AdjustmentType = ADJ_TYPE_LIST;
           NumAdjustmentValues = 5;
           AdjustmentValues[1] = 6;
@@ -3482,6 +3489,8 @@ int ManageGameMode() {
       if (NumberOfBallsInPlay == 1) millisecondsLeft = PlayfieldMultiplierExpiration - CurrentTime;
     }
 
+    // Frenzy and playfield multiplier timers intentionally stack past 99 s internally
+    // (unsigned long millis() avoids overflow); only the 2-digit playfield display clamps to 99 s.
     if (millisecondsLeft > 99000) millisecondsLeft = 99000;
     if (millisecondsLeft) ShowTimerInDisplay(millisecondsLeft);
   }
@@ -4543,6 +4552,9 @@ int HandleSystemSwitches(int curState, byte switchHit) {
           ActiveBaseSong = 0;
           BaseSongPaused = false;
           ClearCalloutQueue();
+          // Note: Saucer1ScheduledEject / Saucer2ScheduledEject are not cleared here.
+          // The disabled solenoid stack blocks any kick on expiry, though saucerHoldingBall
+          // stays true in ManageGameMode() until those timestamps pass.
           RPU_DisableSolenoidStack();
           RPU_SetDisableFlippers(true);
           RPU_TurnOffAllLamps();
@@ -5173,7 +5185,8 @@ void HandleGamePlaySwitches(byte switchHit) {
     case SW_DROP_1_2:
     case SW_DROP_1_3:
       // Upper drop bank intentionally resets consecutive Loop Multiball progress
-      // and re-lights the Loop Multiball jackpot.
+      // and re-lights the Loop Multiball jackpot. Safe to set outside Loop Multiball:
+      // all readers check LoopMultiballRunning first, and starting Loop Multiball resets it to false.
       if (HandleDropTarget(0, switchHit)) {
         LoopMultiballCounter = 0;
         LoopMultiballJackpotReady = true;
