@@ -78,6 +78,8 @@ boolean MachineStateChanged = true;
 #define MACHINE_STATE_ADJUST_DROP_SEQ_FOR_BT      (MACHINE_STATE_TEST_DONE-20)
 #define MACHINE_STATE_ADJUST_DONE                 (MACHINE_STATE_TEST_DONE-21)
 
+// 20 base SelfTestAndAudit entries + 20 Storm23 entries + trailing 0 terminator,
+// indexed by (-1 - curState).
 byte SelfTestStateToCalloutMap[] = {
   136, 137, 135, 134, 133, 140, 141, 142, 139, 143, 144, 145, 146, 147, 148, 149, 138, 150, 151, 152, // <- SelfTestAndAudit modes
   // Starting Storm23 specific modes
@@ -253,6 +255,10 @@ byte SelfTestStateToCalloutMap[] = {
 #define SOUND_EFFECT_VP_LOOP_MULTIBALL_OVER                       357
 #define SOUND_EFFECT_VP_SPINNER_MULTIBALL_OVER                    358
 #define SOUND_EFFECT_VP_STORM_MULTIBALL_OVER                      359
+#define SOUND_EFFECT_VP_SHOOT_UPPER_TARGETS                       360
+#define SOUND_EFFECT_VP_SHOOT_LOOP_FOR_JACKPOT                    361
+#define SOUND_EFFECT_VP_SHOOT_LOOP_TO_LIGHT                       362
+#define SOUND_EFFECT_VP_SHOOT_SAUCERS                             363
 
 #define SOUND_EFFECT_RALLY_SONG_1                 500
 #define SOUND_EFFECT_RALLY_SONG_2                 501
@@ -957,11 +963,20 @@ void ShowLoopAndSpinnerLamps() {
   } else {
 
     if ( SpinnerMultiballRunning ) {
-      int spinnerFlash = SpinnerMultiballJackpotReady ? 75 : 250;
-      RPU_SetLampState(LAMP_SPINNER, 1, 0, spinnerFlash);
+      RPU_SetLampState(LAMP_SPINNER, 0);
     } else {
+      boolean spinnerMbReady = !IsAnyMultiballRunning() &&
+                               !StormMultiballReady[CurrentPlayer] &&
+                               !WizardModeReady[CurrentPlayer] &&
+                               !WaitingForFifthFeatureToEnd() &&
+                               (PlayerLockStatus[CurrentPlayer] & LOCK_2_ENGAGED) &&
+                               (MachineLocks & LOCK_2_ENGAGED) &&
+                               !(FeaturesCompleted[CurrentPlayer] & FEATURE_SPINNER_MULTIBALL);
       boolean spinnerOn = (LoopSpinnerAlternation%2) || (SpinnerLitEndTime!=0);
-      RPU_SetLampState(LAMP_SPINNER, spinnerOn, 0, SpinnerLitEndTime?100:0);
+      RPU_SetLampState(LAMP_SPINNER,
+                       spinnerOn || spinnerMbReady,
+                       0,
+                       SpinnerLitEndTime ? 100 : (spinnerMbReady ? 150 : 0));
     }
 
     if ( LoopSpinnerAlternation>0 && (LoopSpinnerAlternation%2)==0 ) {
@@ -969,8 +984,17 @@ void ShowLoopAndSpinnerLamps() {
       RPU_SetLampState(LAMP_LEFT_ADV_MULTIPLIER, lampPhase==0);
       RPU_SetLampState(LAMP_RIGHT_ADV_MULTIPLIER, lampPhase==1);
     } else if (LoopMultiballRunning) {
-      RPU_SetLampState(LAMP_LEFT_ADV_MULTIPLIER, 1, 0, LoopMultiballJackpotReady?0:250);
-      RPU_SetLampState(LAMP_RIGHT_ADV_MULTIPLIER, 1, 0, LoopMultiballJackpotReady?0:250);
+      RPU_SetLampState(LAMP_LEFT_ADV_MULTIPLIER, LoopMultiballJackpotReady, 0, LoopMultiballJackpotReady ? 150 : 0);
+      RPU_SetLampState(LAMP_RIGHT_ADV_MULTIPLIER, LoopMultiballJackpotReady, 0, LoopMultiballJackpotReady ? 150 : 0);
+    } else if (!IsAnyMultiballRunning() &&
+               !StormMultiballReady[CurrentPlayer] &&
+               !WizardModeReady[CurrentPlayer] &&
+               !WaitingForFifthFeatureToEnd() &&
+               (PlayerLockStatus[CurrentPlayer] & LOCK_1_ENGAGED) &&
+               (MachineLocks & LOCK_1_ENGAGED) &&
+               !(FeaturesCompleted[CurrentPlayer] & FEATURE_LOOP_MULTIBALL)) {
+      RPU_SetLampState(LAMP_LEFT_ADV_MULTIPLIER, 1, 0, 150);
+      RPU_SetLampState(LAMP_RIGHT_ADV_MULTIPLIER, 1, 0, 150);
     } else if (StormMultiballRunning && StormMultiballMegaJackpotReady && Saucer1ScheduledEject && Saucer2ScheduledEject) {
       // Rapidly flash both loop lamps while the 10-second Mega Jackpot window is open
       RPU_SetLampState(LAMP_LEFT_ADV_MULTIPLIER, 1, 0, 100);
@@ -3337,17 +3361,40 @@ unsigned int GetNextAvailableFeatureCallout() {
   return 0;
 }
 
+unsigned int GetActiveMultiballDirectionCallout() {
+  if (StormMultiballRunning) {
+    if (StormMultiballMegaJackpotReady && Saucer1ScheduledEject && Saucer2ScheduledEject) {
+      return SOUND_EFFECT_VP_SHOOT_LOOP_FOR_JACKPOT;
+    }
+    return SOUND_EFFECT_VP_SHOOT_SAUCERS;
+  }
+  if (SpinnerMultiballRunning) {
+    if (SpinnerMultiballJackpotReady || Saucer1ScheduledEject || Saucer2ScheduledEject) {
+      return SOUND_EFFECT_VP_SHOOT_SAUCERS;
+    }
+    return SOUND_EFFECT_VP_SHOOT_LOOP_TO_LIGHT;
+  }
+  if (LoopMultiballRunning) {
+    if (LoopMultiballJackpotReady) {
+      return SOUND_EFFECT_VP_SHOOT_LOOP_FOR_JACKPOT;
+    }
+    return SOUND_EFFECT_VP_SHOOT_UPPER_TARGETS;
+  }
+  return 0;
+}
+
 void UpdateFeatureReadyReminders() {
   if (CalloutsVolume == 0) return;
   if (SoundSelector < 3 || SoundSelector == 4 || SoundSelector == 7 || SoundSelector == 9) return;
   if (GameMode != GAME_MODE_UNSTRUCTURED_PLAY) return;
   if (BallFirstSwitchHitTime == 0 || BallTimeInTrough != 0) return;
-  if (IsAnyMultiballRunning()) return;
   if (NumTiltWarnings > MaxTiltWarnings) return;
   if (CalloutQueueCount > 0 || CurrentTime < NextCalloutAllowedTime) return;
   if ((CurrentTime - LastFeatureReminderTime) < FEATURE_READY_REMINDER_MS) return;
 
-  unsigned int soundId = GetNextAvailableFeatureCallout();
+  unsigned int soundId = IsAnyMultiballRunning()
+                             ? GetActiveMultiballDirectionCallout()
+                             : GetNextAvailableFeatureCallout();
   if (soundId != 0) {
     QueueNotification(soundId, 4);
     LastFeatureReminderTime = CurrentTime;
@@ -3555,6 +3602,8 @@ int ManageGameMode() {
       BonusTimeExpired = true;
       BallSaveEndTime = 0;
       QueueNotification(SOUND_EFFECT_VP_BONUS_TIME_OVER, 8);
+      // Intentionally kill flippers when Bonus Time expires so the ball drains
+      // straight into bonus countdown.
       RPU_SetDisableFlippers(true);
     }
   }
@@ -4774,6 +4823,8 @@ void HandleSpinnerMultiball() {
     TotalSpins[CurrentPlayer] += 1;
     ShowSpinsInDisplay(SpinnerMaxGoal[CurrentPlayer] - TotalSpins[CurrentPlayer]);
 
+    // SpinnerMaxGoal starts in 25..125 and steps by +25 only while < 226 (max 250),
+    // so TotalSpins resets before reaching byte overflow.
     if (TotalSpins[CurrentPlayer] == SpinnerMaxGoal[CurrentPlayer]) {
       FeaturesCompleted[CurrentPlayer] |= FEATURE_SPINNER_MULTIBALL;
       CheckFeatureExtraBall();
@@ -5121,6 +5172,8 @@ void HandleGamePlaySwitches(byte switchHit) {
     case SW_DROP_1_1:
     case SW_DROP_1_2:
     case SW_DROP_1_3:
+      // Upper drop bank intentionally resets consecutive Loop Multiball progress
+      // and re-lights the Loop Multiball jackpot.
       if (HandleDropTarget(0, switchHit)) {
         LoopMultiballCounter = 0;
         LoopMultiballJackpotReady = true;
@@ -5157,6 +5210,8 @@ void HandleGamePlaySwitches(byte switchHit) {
     case SW_TARGET_5:
     case SW_TARGET_6:
     case SW_TARGET_7:
+      // Upper standups (1-7) intentionally reset consecutive Loop Multiball progress
+      // and re-light the Loop Multiball jackpot; lower standups (8-9) do not.
       LoopMultiballCounter = 0;
       LoopMultiballJackpotReady = true;
       HandleStandupTarget(switchHit);
@@ -5175,9 +5230,10 @@ void HandleGamePlaySwitches(byte switchHit) {
       if (LastTurnaroundHit==0) {
         LastTurnaroundHit = CurrentTime;
         boolean wasLoopMultiballRunning = LoopMultiballRunning;
+        boolean wasLoopJackpotReady = LoopMultiballJackpotReady;
         HandleLoopMultiball();
         HandleLoopSpinnerAlternation(SW_LOOP);
-        if (wasLoopMultiballRunning && LoopMultiballRunning) LoopMultiballDoubleJackpotReady = true;
+        if (wasLoopMultiballRunning && LoopMultiballRunning && wasLoopJackpotReady) LoopMultiballDoubleJackpotReady = true;
         if (SpinnerMultiballRunning) SpinnerMultiballJackpotReady = true;
         if (StormMultiballRunning && StormMultiballMegaJackpotReady) {
           if (Saucer1ScheduledEject && Saucer2ScheduledEject) {
