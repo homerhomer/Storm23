@@ -259,6 +259,7 @@ byte SelfTestStateToCalloutMap[] = {
 #define SOUND_EFFECT_VP_SHOOT_LOOP_FOR_JACKPOT                    361
 #define SOUND_EFFECT_VP_SHOOT_LOOP_TO_LIGHT                       362
 #define SOUND_EFFECT_VP_SHOOT_SAUCERS                             363
+#define SOUND_EFFECT_VP_SHOOT_DROP_TARGETS                        364
 
 #define SOUND_EFFECT_RALLY_SONG_1                 500
 #define SOUND_EFFECT_RALLY_SONG_2                 501
@@ -989,6 +990,10 @@ void ShowLoopAndSpinnerLamps() {
     } else if (LoopMultiballRunning) {
       RPU_SetLampState(LAMP_LEFT_ADV_MULTIPLIER, LoopMultiballJackpotReady, 0, LoopMultiballJackpotReady ? 150 : 0);
       RPU_SetLampState(LAMP_RIGHT_ADV_MULTIPLIER, LoopMultiballJackpotReady, 0, LoopMultiballJackpotReady ? 150 : 0);
+    } else if (SpinnerMultiballRunning && !SpinnerMultiballJackpotReady &&
+               !Saucer1ScheduledEject && !Saucer2ScheduledEject) {
+      RPU_SetLampState(LAMP_LEFT_ADV_MULTIPLIER, 1, 0, 150);
+      RPU_SetLampState(LAMP_RIGHT_ADV_MULTIPLIER, 1, 0, 150);
     } else if (!IsAnyMultiballRunning() &&
                !StormMultiballReady[CurrentPlayer] &&
                !WizardModeReady[CurrentPlayer] &&
@@ -1065,6 +1070,16 @@ void ShowDropTargetLamps() {
     RPU_SetLampState(LAMP_TOP_DROP_BANK_COMPLETE+2, 0);
 
     RPU_SetLampState(LAMP_123_FOR_SPECIAL, 0);
+  } else if (StormMultiballRunning) {
+    DropTargetBank *banks[3] = {&DropTargets1, &DropTargets2, &DropTargets3};
+    for (byte count = 0; count < 3; count++) {
+      boolean bankCleared = banks[count]->CheckIfBankCleared();
+      RPU_SetLampState(LAMP_TOP_DROP_SPECIAL + count, 0);
+      RPU_SetLampState(LAMP_TOP_EXTRA_BALL + count, (ExtraBallLit[CurrentPlayer] && ExtraBallBank[CurrentPlayer] == count), 0, 150);
+      RPU_SetLampState(LAMP_TOP_DROP_BANK + count, !bankCleared, 0, bankCleared ? 0 : 150);
+      RPU_SetLampState(LAMP_TOP_DROP_BANK_COMPLETE + count, 1, 0, bankCleared ? 0 : 150);
+    }
+    RPU_SetLampState(LAMP_123_FOR_SPECIAL, 1, 0, 150);
   } else if (DropTargetMode[CurrentPlayer]==DROP_TARGETS_IN_ORDER) {
     for (byte count=0; count<3; count++) {
       // Subtract DropTargetDirection * count to walk backward from the current
@@ -2456,10 +2471,13 @@ void RestoreBackgroundSong() {
     PlayBackgroundSong(SOUND_EFFECT_BACKGROUND_STORM_READY);
   } else {
     unsigned int baseSong = GetBaseBackgroundSongId();
-    if (BaseSongPaused && ActiveBaseSong == baseSong && MusicVolume > 0) {
-      BaseSongPaused = false;
-      Audio.ResumeBackgroundSong(baseSong);
-      Audio.SetMusicVolume(MusicVolume);
+    if (ActiveBaseSong == baseSong && MusicVolume > 0) {
+      if (BaseSongPaused) {
+        BaseSongPaused = false;
+        Audio.ResumeBackgroundSong(baseSong);
+        Audio.SetMusicVolume(MusicVolume);
+      }
+      return;
     } else {
       byte trackNum = CurrentBallInPlay - 1;
       if (BallsPerGame != 3) {
@@ -3373,7 +3391,10 @@ unsigned int GetActiveMultiballDirectionCallout() {
     if (StormMultiballMegaJackpotReady && Saucer1ScheduledEject && Saucer2ScheduledEject) {
       return SOUND_EFFECT_VP_SHOOT_LOOP_FOR_JACKPOT;
     }
-    return SOUND_EFFECT_VP_SHOOT_SAUCERS;
+    static boolean toggleDropCallout = false;
+    toggleDropCallout = !toggleDropCallout;
+    return toggleDropCallout ? SOUND_EFFECT_VP_SHOOT_DROP_TARGETS
+                             : SOUND_EFFECT_VP_SHOOT_SAUCERS;
   }
   if (SpinnerMultiballRunning) {
     if (SpinnerMultiballJackpotReady || Saucer1ScheduledEject || Saucer2ScheduledEject) {
@@ -3551,6 +3572,9 @@ int ManageGameMode() {
       if (wasWizardMode) {
         RPU_TurnOffAllLamps();
         SetGameMode(GAME_MODE_UNSTRUCTURED_PLAY);
+        ActiveBaseSong = 0;
+        BaseSongPaused = false;
+        Audio.SetMusicVolume(MusicVolume);
       }
 
       if (DEBUG_MESSAGES) Serial.write("Dropped multiballs because BIP=1\n");
@@ -3725,9 +3749,13 @@ int ManageGameMode() {
 
         if (GameModeStage==1 && CurrentTime>(GameModeStartTime+6000)) {
           GameModeStage = 2;
-          QueueNotification(SOUND_EFFECT_VP_CAPTURE_THE_VALKYRIE, 10);
+          if (!(FeaturesCompleted[CurrentPlayer] & FEATURE_STORM_MULTIBALL) || WizardModeReady[CurrentPlayer]) {
+            QueueNotification(SOUND_EFFECT_VP_CAPTURE_THE_VALKYRIE, 10);
+          }
         }
 
+        // Intentionally run the lock celebration lamp animation on every physical lock,
+        // even after FEATURE_STORM_MULTIBALL is complete.
         if ( (((CurrentTime-GameModeStartTime)/2000)%2)==0 ) {
           specialAnimationRunning = true;
           ShowLampAnimation(4, 41, (CurrentTime-GameModeStartTime), 21, false, false);
@@ -3751,8 +3779,12 @@ int ManageGameMode() {
           if (DEBUG_MESSAGES) {
             Serial.write("Ball 2 lock sequence\n");
           }
-          PlayBackgroundSong(SOUND_EFFECT_BACKGROUND_STORM_READY);
+          if (!(FeaturesCompleted[CurrentPlayer] & FEATURE_STORM_MULTIBALL) || WizardModeReady[CurrentPlayer]) {
+            PlayBackgroundSong(SOUND_EFFECT_BACKGROUND_STORM_READY);
+          }
         }
+        // Intentionally run the lock celebration lamp animation on every physical lock,
+        // even after FEATURE_STORM_MULTIBALL is complete.
         if ( (((CurrentTime-GameModeStartTime)/3000)%2)==0 ) {
           specialAnimationRunning = true;
           ShowLampAnimation(3, 41, (CurrentTime-GameModeStartTime), 22, false, false);
@@ -3768,7 +3800,9 @@ int ManageGameMode() {
         }
         if (GameModeStage==1 && CurrentTime>(GameModeStartTime+6000)) {
           GameModeStage = 2;
-          QueueNotification(SOUND_EFFECT_VP_ODIN_PLEASED, 10);
+          if (!(FeaturesCompleted[CurrentPlayer] & FEATURE_STORM_MULTIBALL) || WizardModeReady[CurrentPlayer]) {
+            QueueNotification(SOUND_EFFECT_VP_ODIN_PLEASED, 10);
+          }
         }
         if (GameModeStage && BallFirstSwitchHitTime) {
           if (!(FeaturesCompleted[CurrentPlayer] & FEATURE_STORM_MULTIBALL)) {
@@ -3778,6 +3812,8 @@ int ManageGameMode() {
             if (!IsAnyMultiballRunning()) {
               QueueFeatureReadyCallout(SOUND_EFFECT_VP_STORM_MULTIBALL_READY, 5);
             }
+          } else {
+            RestoreBackgroundSong();
           }
           SetGameMode(GAME_MODE_UNSTRUCTURED_PLAY);
         }
@@ -4012,7 +4048,14 @@ int ManageGameMode() {
               sprintf(buf, "BIT=%d, ML=0x%02X, LS=0x%02X, Numlocks=%d, NumBIP=%d\n", CountBallsInTrough(), MachineLocks, PlayerLockStatus[CurrentPlayer], NumberOfBallsLocked, NumberOfBallsInPlay);
               Serial.write(buf);
             }
-            BallSaveEndTime = 0;
+            if (!WizardModeRunning) {
+              BallSaveEndTime = 0;
+            } else if (CountBallsInTrough() >= 2) {
+              unsigned long minEndForQueuedBall = CurrentTime + 1250;
+              if (BallSaveEndTime < minEndForQueuedBall) {
+                BallSaveEndTime = minEndForQueuedBall;
+              }
+            }
           } else {
             if (NumberOfBallsInPlay) NumberOfBallsInPlay -= 1;
             if (NumberOfBallsInPlay==0) {
@@ -4382,6 +4425,8 @@ void HandleSaucerDownSwitch(byte switchIndex) {
       if (switchIndex==1 && UpperLockSwitchState[0]) numBallsInSaucers += 1;
 
       if (numBallsInSaucers==2) {
+        // Stop the single-saucer hold loop now (GAME_MODE_STORM_ADD_A_BALL zeroes both eject timers).
+        Audio.StopSound(SOUND_EFFECT_SAUCER_HOLD);
         StormMultiballMegaJackpotReady = true;
 
         if (NumberOfBallsInPlay==2) {
@@ -4397,6 +4442,7 @@ void HandleSaucerDownSwitch(byte switchIndex) {
           StartScoreAnimation( PlayfieldMultiplier * 5 * STORM_MULTIBALL_JACKPOT_VALUE );
           PlaySoundEffect(SOUND_EFFECT_JACKPOT);
           QueueNotification(SOUND_EFFECT_VP_SUPER_JACKPOT, 10);
+          QueueFeatureReadyCallout(SOUND_EFFECT_VP_SHOOT_LOOP_FOR_JACKPOT, 9);
         }
       } else {
         // Single saucer hit during Storm Multiball: hold for 15 s (giving time to lock the
@@ -4459,18 +4505,28 @@ void HandleSaucerDownSwitch(byte switchIndex) {
       } else {
 
 
-
-      CurrentScores[CurrentPlayer] += PlayfieldMultiplier * 1000;
-      PlaySoundEffect(SOUND_EFFECT_SAUCER_REJECTED);
       // Have to request eject before spotting standup target
       // or else the eject will fail based on locks
       if (DEBUG_MESSAGES) {
         Serial.write("default = eject and spot (when applicable)\n");
       }
       EjectUnlockedBall(switchIndex);
-      if (NumberOfBallsInPlay<2) SpotStandupTarget(switchIndex);
-      if (switchIndex==0) LastSaucer1Hit = CurrentTime;
-      else LastSaucer2Hit = CurrentTime;
+
+      if (NumTiltWarnings <= MaxTiltWarnings) {
+        // Set to (switchIndex == 0) for SW_SAUCER_1 only,
+        // (switchIndex == 1) for SW_SAUCER_2 only, or true for both.
+        boolean validateOnSaucer = true;
+
+        if (BallFirstSwitchHitTime != 0 || validateOnSaucer) {
+          CurrentScores[CurrentPlayer] += PlayfieldMultiplier * 1000;
+          PlaySoundEffect(SOUND_EFFECT_SAUCER_REJECTED);
+          if (NumberOfBallsInPlay < 2) SpotStandupTarget(switchIndex);
+          if (switchIndex == 0) LastSaucer1Hit = CurrentTime;
+          else LastSaucer2Hit = CurrentTime;
+          LastSwitchHitTime = CurrentTime;
+          if (BallFirstSwitchHitTime == 0) BallFirstSwitchHitTime = CurrentTime;
+        }
+      }
     }
   } else {
     if (DEBUG_MESSAGES) {
@@ -4810,6 +4866,9 @@ boolean HandleDropTarget(byte bankNum, byte switchHit) {
       }
 
     } else {
+      // In Jackpot+ modes, cleared banks stay down until all 3 stages finish, so this branch
+      // handles hits on banks ahead of DropTargetStage (stepsAhead > 0). Awarding points here
+      // would be a rule change for out-of-order hits rather than a bug fix.
       PlaySoundEffect(SOUND_EFFECT_DROP_TARGET_NO_POINTS);
       byte stepsAhead = (3 + DropTargetDirection[CurrentPlayer] * ((int)bankNum - (int)DropTargetStage[CurrentPlayer])) % 3;
       // Reset all three banks and return to roaming on any ahead-of-order bank hit.
@@ -5117,6 +5176,7 @@ void HandleStandupTarget(byte switchHit) {
       FeaturesCompleted[CurrentPlayer] |= FEATURE_STORM_MULTIBALL;
       StormMultiballRunning = true;
       QueueNotification(SOUND_EFFECT_VP_STORM_MULTIBALL_START, 10);
+      QueueFeatureReadyCallout(SOUND_EFFECT_VP_SHOOT_DROP_TARGETS, 9);
       CheckFeatureExtraBall();
 
       // Intentionally called once per multiplier step (+1X and +15s per call, capped at 4X).
@@ -5376,7 +5436,7 @@ void HandleGamePlaySwitches(byte switchHit) {
 
     case SW_OUTLANES_BOTTOM:
       PlaySoundEffect(SOUND_EFFECT_OUTLANE);
-      if (NumberOfBallsInPlay <= 1) {
+      if (NumberOfBallsInPlay <= 1 && !CurrentPlayerHasMorePlay()) {
         if (CurrentTime + 600 > NextCalloutAllowedTime) {
           NextCalloutAllowedTime = CurrentTime + 600;
         }
@@ -5422,6 +5482,13 @@ void CheckWizardModeStart(boolean allowOnBallOver) {
       CountBits(FeaturesCompleted[CurrentPlayer] & ELIGIBLE_EB_FEATURES) >= 5 &&
       !IsAnyEligibleFeatureActive()) {
     WizardModeReady[CurrentPlayer] = true;
+    for (byte lockIndex = 0; lockIndex < 2; lockIndex++) {
+      byte engagedBit = LOCK_1_ENGAGED << lockIndex;
+      if (!(PlayerLockStatus[CurrentPlayer] & engagedBit)) {
+        if (MachineLocks & engagedBit) LockBall(lockIndex);
+        else PlayerLockStatus[CurrentPlayer] |= (LOCK_1_AVAILABLE << lockIndex);
+      }
+    }
     PlaySoundEffect(SOUND_EFFECT_DROP_TARGET_MODE_COMPLETE);
     QueueFeatureReadyCallout(SOUND_EFFECT_VP_WIZARD_MODE_READY, 8);
     return;
