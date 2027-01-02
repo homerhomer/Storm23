@@ -413,7 +413,17 @@ boolean BonusTimePlayed[4];
 boolean BonusTimeActive = false;
 boolean BonusTimeExpired = false;
 unsigned long BonusTimeEndTime = 0;
-#define BONUS_TIME_DURATION_MS      30000
+unsigned long BonusTimeSavedScore = 0;
+boolean BonusTimeValkyrieActive = false;
+byte BonusTimeValkyriePos = 0;
+char BonusTimeValkyrieDir = 1;
+byte BonusTimeValkyrieTarget = 0;
+byte BonusTimeValkyrieHits = 0;
+unsigned long BonusTimeValkyrieLastStep = 0;
+unsigned long BonusTimeValkyrieNextDirFlip = 0;
+unsigned long BonusTimeValkyrieLastHit = 0;
+#define BONUS_TIME_DURATION_MS      60000
+#define BONUS_TIME_VALKYRIE_STEP_MS 450
 
 #define HOLDOVER_BONUS_X            0x01
 #define HOLDOVER_TIMER_MULTIPLIER   0x04
@@ -544,6 +554,8 @@ unsigned long Saucer1ScheduledEject;
 unsigned long Saucer2ScheduledEject;
 unsigned long StormLampsLastChange;
 unsigned long FrenzyDropLastHit;
+unsigned long FrenzySpinnerAnimStart;
+unsigned long FrenzySpinnerAnimEnd;
 unsigned long LastTurnaroundHit;
 unsigned long LastSaucer1Hit;
 unsigned long LastSaucer2Hit;
@@ -881,7 +893,7 @@ byte StormLampAnimIndex = 0;
 
 void ShowStandupLamps() {
 
-    if (GameMode==GAME_MODE_SKILL_SHOT) {
+    if (GameMode==GAME_MODE_SKILL_SHOT && !BonusTimeActive) {
       // targetNum runs 0..4 across LAMP_TARGET_3..7 (0-based standup indices 2..6).
       // SkillShotTarget uses that same 2..6 index to match targetIndex in HandleStandupTarget().
       // specialAnimationRunning is always false in GAME_MODE_SKILL_SHOT, so this updates every loop.
@@ -896,6 +908,35 @@ void ShowStandupLamps() {
       RPU_SetLampState(LAMP_TARGET_2, 0);
       RPU_SetLampState(LAMP_TARGET_8, 0);
       RPU_SetLampState(LAMP_TARGET_9, 0);
+    } else if (BonusTimeValkyrieActive) {
+      if (BallFirstSwitchHitTime == 0) {
+        for (byte count = 0; count < 9; count++) {
+          RPU_SetLampState(LAMP_TARGET_1 + count, 0);
+        }
+        return;
+      }
+
+      if ((CurrentTime - BonusTimeValkyrieLastStep) >= BONUS_TIME_VALKYRIE_STEP_MS) {
+        BonusTimeValkyrieLastStep = CurrentTime;
+        if (CurrentTime >= BonusTimeValkyrieNextDirFlip) {
+          if (((CurrentTime >> 3) ^ (CurrentTime >> 7)) & 0x01) BonusTimeValkyrieDir = -BonusTimeValkyrieDir;
+          BonusTimeValkyrieNextDirFlip = CurrentTime + 1500 + (CurrentTime % 7501);
+        }
+        int nextPos = (int)BonusTimeValkyriePos + (int)BonusTimeValkyrieDir;
+        if (nextPos > 8) {
+          nextPos = 7;
+          BonusTimeValkyrieDir = -1;
+        } else if (nextPos < 0) {
+          nextPos = 1;
+          BonusTimeValkyrieDir = 1;
+        }
+        BonusTimeValkyriePos = (byte)nextPos;
+        BonusTimeValkyrieTarget = BonusTimeValkyriePos;
+      }
+
+      for (byte count = 0; count < 9; count++) {
+        RPU_SetLampState(LAMP_TARGET_1 + count, count == BonusTimeValkyriePos);
+      }
     } else if (StormMultiballReady[CurrentPlayer]) {
       unsigned int targetBit = STANDUP_1;
       for (byte count=0; count<9; count++) {
@@ -1251,6 +1292,17 @@ void UpdatePlayfieldDisplay() {
     if (jpThousands > 99) jpThousands = 99;
     STORM23_SetPlayfieldDisplay((int)jpThousands, displayPhase, false, true);
     LastBonusValueShown = 0;
+  } else if (BonusTimeValkyrieActive && !BonusTimeExpired && BonusTimeEndTime != 0) {
+    byte hitsLeft = (BonusTimeValkyrieHits < 3) ? (3 - BonusTimeValkyrieHits) : 0;
+    if (BonusTimeEndTime > CurrentTime && ((CurrentTime / 1000) % 4) == 3) {
+      byte secsLeft = (byte)((BonusTimeEndTime - CurrentTime) / 1000);
+      if (secsLeft > 99) secsLeft = 99;
+      STORM23_SetPlayfieldDisplay(secsLeft, true, false, false);
+    } else {
+      STORM23_SetPlayfieldDisplay(hitsLeft, true, false, false);
+    }
+    LastBonusValueShown = 0;
+    LastTimerValueShown = 0;
   } else if (BonusLastSetTime) {
     if (CurrentTime>(BonusLastSetTime+2000)) {
       BonusLastSetTime = 0;
@@ -1607,6 +1659,7 @@ void ShowFlybyValue(byte numToShow, unsigned long timeBase) {
 }
 
 void StartScoreAnimation(unsigned long scoreToAnimate, boolean playTick = true) {
+  if (BonusTimeActive) return;
   if (ScoreAdditionAnimation != 0) {
     //CurrentScores[CurrentPlayer] += ScoreAdditionAnimation;
   }
@@ -2997,6 +3050,7 @@ int InitGamePlay(boolean curStateChanged) {
   BonusTimeActive = false;
   BonusTimeExpired = false;
   BonusTimeEndTime = 0;
+  BonusTimeValkyrieActive = false;
   CurrentBallInPlay = 1;
   if (CurrentNumPlayers == 0) CurrentNumPlayers = 1;
   CurrentPlayer = 0;
@@ -3145,6 +3199,8 @@ int InitNewBall(bool curStateChanged) {
 
 
     FrenzyDropLastHit = 0;
+    FrenzySpinnerAnimStart = 0;
+    FrenzySpinnerAnimEnd = 0;
     LastTurnaroundHit = 0;
     LastSaucer1Hit = 0;
     LastSaucer2Hit = 0;
@@ -3156,6 +3212,15 @@ int InitNewBall(bool curStateChanged) {
     if (BonusTimeActive) {
       BonusTimeEndTime = 0;
       BonusTimeExpired = false;
+      BonusTimeSavedScore = CurrentScores[CurrentPlayer];
+      BonusTimeValkyrieActive = true;
+      BonusTimeValkyriePos = 0;
+      BonusTimeValkyrieDir = 1;
+      BonusTimeValkyrieTarget = 0;
+      BonusTimeValkyrieHits = 0;
+      BonusTimeValkyrieLastStep = 0;
+      BonusTimeValkyrieNextDirFlip = 0;
+      BonusTimeValkyrieLastHit = 0;
       PlayBackgroundSong(SOUND_EFFECT_BACKGROUND_AFTER_MULTI);
     } else {
       PlayBackgroundSong(SOUND_EFFECT_RALLY_SONG_1);
@@ -3414,6 +3479,7 @@ unsigned int GetActiveMultiballDirectionCallout() {
 void UpdateFeatureReadyReminders() {
   if (CalloutsVolume == 0) return;
   if (SoundSelector < 3 || SoundSelector == 4 || SoundSelector == 7 || SoundSelector == 9) return;
+  if (BonusTimeActive) return;
   if (GameMode != GAME_MODE_UNSTRUCTURED_PLAY) return;
   if (BallFirstSwitchHitTime == 0 || BallTimeInTrough != 0) return;
   if (NumTiltWarnings > MaxTiltWarnings) return;
@@ -3493,6 +3559,8 @@ int ManageGameMode() {
   if (SpinnerLitEndTime && CurrentTime > SpinnerLitEndTime) SpinnerLitEndTime = 0;
   if (SpinnerFrenzyEndTime && CurrentTime > SpinnerFrenzyEndTime && NumberOfBallsInPlay <= 1) {
     SpinnerFrenzyEndTime = 0;
+    FrenzySpinnerAnimStart = 0;
+    FrenzySpinnerAnimEnd = 0;
     QueueNotification(SOUND_EFFECT_VP_END_SPINNER_FRENZY, 5);
     RestoreBackgroundSong();
   }
@@ -3622,17 +3690,24 @@ int ManageGameMode() {
 
 
 
-  if (FrenzyDropLastHit && CurrentTime>(FrenzyDropLastHit+600)) FrenzyDropLastHit = 0;
+  if (FrenzyDropLastHit && CurrentTime>(FrenzyDropLastHit+600)) {
+    FrenzyDropLastHit = 0;
+    if (BonusTimeValkyrieActive) RPU_TurnOffAllLamps();
+  }
+  if (FrenzySpinnerAnimEnd && CurrentTime > FrenzySpinnerAnimEnd) {
+    FrenzySpinnerAnimStart = 0;
+    FrenzySpinnerAnimEnd = 0;
+  }
   if (LastTurnaroundHit && CurrentTime>(LastTurnaroundHit+600)) LastTurnaroundHit = 0;
   if (LastSaucer1Hit && CurrentTime>(LastSaucer1Hit+600)) LastSaucer1Hit = 0;
   if (LastSaucer2Hit && CurrentTime>(LastSaucer2Hit+600)) LastSaucer2Hit = 0;
 
   if (BonusTimeActive && BonusTimeEndTime != 0) {
     if (CurrentTime < BonusTimeEndTime) {
-      BallSaveEndTime = BonusTimeEndTime;
       ShowTimerInDisplay(BonusTimeEndTime - CurrentTime);
     } else if (!BonusTimeExpired) {
       BonusTimeExpired = true;
+      BonusTimeValkyrieActive = false;
       BallSaveEndTime = 0;
       QueueNotification(SOUND_EFFECT_VP_BONUS_TIME_OVER, 8);
       // Intentionally kill flippers when Bonus Time expires so the ball drains
@@ -3656,8 +3731,12 @@ int ManageGameMode() {
           unsigned long bonusTimeDuration = BONUS_TIME_DURATION_MS;
           if (HoldoverAwards[CurrentPlayer] & HOLDOVER_TIMER_MULTIPLIER) bonusTimeDuration *= 2;
           BonusTimeEndTime = CurrentTime + bonusTimeDuration;
+          BonusTimeValkyrieLastStep = CurrentTime;
+          BonusTimeValkyrieNextDirFlip = CurrentTime + 1500 + (CurrentTime % 7501);
+          RPU_TurnOffAllLamps();
+          ShowStandupLamps();
           PlayBackgroundSong(SOUND_EFFECT_BACKGROUND_AFTER_MULTI);
-          QueueNotification(SOUND_EFFECT_VP_BONUS_TIME_START, 10);
+          QueueNotification(SOUND_EFFECT_VP_CAPTURE_THE_VALKYRIE, 10);
         } else if (BallsPerGame==3) {
           PlayBackgroundSong(SOUND_EFFECT_BACKGROUND_SONG_1 + (CurrentBallInPlay-1));
         } else {
@@ -3714,18 +3793,28 @@ int ManageGameMode() {
         ShowPlayerScores(0xFF, false, false);
       }
 
-      if (FrenzyDropLastHit) {
-        specialAnimationRunning = true;
-        ShowLampAnimationSingleStep(2, (LAMP_ANIMATION_STEPS-1) - ((CurrentTime-FrenzyDropLastHit)/25));
-      } else if (LastTurnaroundHit) {
-        specialAnimationRunning = true;
-        ShowLampAnimationSingleStep(0, ((CurrentTime-LastTurnaroundHit)/25)%LAMP_ANIMATION_STEPS);
-      } else if (LastSaucer1Hit) {
-        specialAnimationRunning = true;
-        ShowLampAnimationSingleStep(3, ((CurrentTime-LastSaucer1Hit)/25)%LAMP_ANIMATION_STEPS);
-      } else if (LastSaucer2Hit) {
-        specialAnimationRunning = true;
-        ShowLampAnimationSingleStep(4, ((CurrentTime-LastSaucer2Hit)/25)%LAMP_ANIMATION_STEPS);
+      if (BonusTimeValkyrieActive) {
+        if (FrenzyDropLastHit) {
+          specialAnimationRunning = true;
+          ShowLampAnimationSingleStep(2, ((CurrentTime - FrenzyDropLastHit) / 25) % LAMP_ANIMATION_STEPS);
+        }
+      } else {
+        if (FrenzyDropLastHit) {
+          specialAnimationRunning = true;
+          ShowLampAnimationSingleStep(2, (LAMP_ANIMATION_STEPS-1) - ((CurrentTime-FrenzyDropLastHit)/25));
+        } else if (FrenzySpinnerAnimEnd) {
+          specialAnimationRunning = true;
+          ShowLampAnimationSingleStep(0, ((CurrentTime - FrenzySpinnerAnimStart) / 25) % LAMP_ANIMATION_STEPS);
+        } else if (LastTurnaroundHit) {
+          specialAnimationRunning = true;
+          ShowLampAnimationSingleStep(0, ((CurrentTime-LastTurnaroundHit)/25)%LAMP_ANIMATION_STEPS);
+        } else if (LastSaucer1Hit) {
+          specialAnimationRunning = true;
+          ShowLampAnimationSingleStep(3, ((CurrentTime-LastSaucer1Hit)/25)%LAMP_ANIMATION_STEPS);
+        } else if (LastSaucer2Hit) {
+          specialAnimationRunning = true;
+          ShowLampAnimationSingleStep(4, ((CurrentTime-LastSaucer2Hit)/25)%LAMP_ANIMATION_STEPS);
+        }
       }
 
       break;
@@ -3749,9 +3838,6 @@ int ManageGameMode() {
 
         if (GameModeStage==1 && CurrentTime>(GameModeStartTime+6000)) {
           GameModeStage = 2;
-          if (!(FeaturesCompleted[CurrentPlayer] & FEATURE_STORM_MULTIBALL) || WizardModeReady[CurrentPlayer]) {
-            QueueNotification(SOUND_EFFECT_VP_CAPTURE_THE_VALKYRIE, 10);
-          }
         }
 
         // Intentionally run the lock celebration lamp animation on every physical lock,
@@ -3952,13 +4038,17 @@ int ManageGameMode() {
     CheckWizardModeStart();
   }
   if ( !specialAnimationRunning && NumTiltWarnings <= MaxTiltWarnings ) {
-    ShowBonusXLamps();
-    ShowPlayfieldMultiplierLamps();
-    ShowStandupLamps();
-    ShowLaneAndRolloverLamps();
-    ShowLoopAndSpinnerLamps();
-    ShowDropTargetLamps();
-    ShowShootAgainLamps();
+    if (BonusTimeValkyrieActive) {
+      ShowStandupLamps();
+    } else {
+      ShowBonusXLamps();
+      ShowPlayfieldMultiplierLamps();
+      ShowStandupLamps();
+      ShowLaneAndRolloverLamps();
+      ShowLoopAndSpinnerLamps();
+      ShowDropTargetLamps();
+      ShowShootAgainLamps();
+    }
   }
   if (NumTiltWarnings <= MaxTiltWarnings && GameMode == GAME_MODE_WIZARD && BallSaveEndTime && CurrentTime < BallSaveEndTime) {
     ShowShootAgainLamps();
@@ -4608,6 +4698,8 @@ int HandleSystemSwitches(int curState, byte switchHit) {
           ActiveBaseSong = 0;
           BaseSongPaused = false;
           ClearCalloutQueue();
+          FrenzySpinnerAnimStart = 0;
+          FrenzySpinnerAnimEnd = 0;
           // Note: Saucer1ScheduledEject / Saucer2ScheduledEject are not cleared here.
           // The disabled solenoid stack blocks any kick on expiry, though saucerHoldingBall
           // stays true in ManageGameMode() until those timestamps pass.
@@ -5004,6 +5096,8 @@ void HandleLoopSpinnerAlternation(byte switchHit) {
     FeaturesCompleted[CurrentPlayer] |= FEATURE_SPINNER_FRENZY;
     CheckFeatureExtraBall();
     LoopSpinnerAlternation = 0;
+    if (FrenzySpinnerAnimEnd == 0) FrenzySpinnerAnimStart = CurrentTime;
+    FrenzySpinnerAnimEnd = CurrentTime + 600;
     QueueNotification(SOUND_EFFECT_VP_SPINNER_FRENZY, 10);
     if (!IsAnyMultiballRunning()) {
       PlayBackgroundSong(SOUND_EFFECT_BACKGROUND_SPINNER_FRENZY);
@@ -5157,7 +5251,37 @@ void HandleStandupTarget(byte switchHit) {
   unsigned long targetAlreadyFlashingMultiplier = (StandupFlashEndTime[targetIndex]) ? 2 : 1;
   StandupFlashEndTime[targetIndex] = CurrentTime + 2000;
 
-  if (GameMode==GAME_MODE_SKILL_SHOT && SkillShotTarget==targetIndex) {
+  if (BonusTimeValkyrieActive && !BonusTimeExpired) {
+    if (BallFirstSwitchHitTime != 0 &&
+        targetIndex == BonusTimeValkyrieTarget &&
+        (BonusTimeValkyrieLastHit == 0 || (CurrentTime - BonusTimeValkyrieLastHit) > 250)) {
+      BonusTimeValkyrieLastHit = CurrentTime;
+      BonusTimeValkyrieHits += 1;
+      PlaySoundEffect(SOUND_EFFECT_DROP_TARGET_VALUE_HIT);
+      FrenzyDropLastHit = CurrentTime;
+      if (BonusTimeValkyrieHits >= 3) {
+        BonusTimeValkyrieActive = false;
+        BonusTimeActive = false;
+        BonusTimeExpired = false;
+        BonusTimeEndTime = 0;
+        BonusTimeValkyrieHits = 0;
+        TimerLastSetTime = 0;
+        LastTimerValueShown = 0;
+        LastBonusValueShown = 0;
+        ShowBonusInDisplay();
+        BallSaveEndTime = 0;
+        PlaySoundEffect(SOUND_EFFECT_JACKPOT);
+        QueueNotification(SOUND_EFFECT_VP_RETURN_TO_VALHALLA, 10);
+        StartScoreAnimation(PlayfieldMultiplier * 25000);
+        RestoreBackgroundSong();
+      }
+    } else {
+      PlaySoundEffect(SOUND_EFFECT_STANDUP);
+    }
+    return;
+  }
+
+  if (GameMode==GAME_MODE_SKILL_SHOT && !BonusTimeActive && SkillShotTarget==targetIndex) {
     QueueNotification(SOUND_EFFECT_VP_SKILL_SHOT, 6);
     StartScoreAnimation(PlayfieldMultiplier * ((unsigned long)CurrentBallInPlay) * 25000);
     for (byte count=2; count<7; count++) {
@@ -5355,6 +5479,8 @@ void HandleGamePlaySwitches(byte switchHit) {
       } else if (SpinnerFrenzyEndTime) {
         CurrentScores[CurrentPlayer] += 2500 * PlayfieldMultiplier;
         PlaySoundEffect(SOUND_EFFECT_SPINNER_LIT);
+        if (FrenzySpinnerAnimEnd == 0) FrenzySpinnerAnimStart = CurrentTime;
+        FrenzySpinnerAnimEnd = CurrentTime + 600;
       } else if (SpinnerLitEndTime) {
         CurrentScores[CurrentPlayer] += 1000 * PlayfieldMultiplier;
         PlaySoundEffect(SOUND_EFFECT_SPINNER_LIT);
@@ -5545,6 +5671,7 @@ int RunGamePlayMode(int curState, boolean curStateChanged) {
       BonusTimeActive = false;
       BonusTimeExpired = false;
       BonusTimeEndTime = 0;
+      BonusTimeValkyrieActive = false;
     }
 
     // End any eligible feature still active when this ball drained
@@ -5601,6 +5728,10 @@ int RunGamePlayMode(int curState, boolean curStateChanged) {
     if (NumTiltWarnings <= MaxTiltWarnings) HandleGamePlaySwitches(switchHit);
   }
 
+  if (BonusTimeActive) {
+    CurrentScores[CurrentPlayer] = BonusTimeSavedScore;
+  }
+
   if (CreditResetPressStarted) {
     // If AddPlayer() returns false (e.g., 0 credits when not on Free Play), falling
     // through to the reset-hold branch is safe because AddPlayer(true) enforces the
@@ -5629,7 +5760,7 @@ int RunGamePlayMode(int curState, boolean curStateChanged) {
   }
 
   // Only start the initial ball save once per ball (when GameMode is still Skill Shot)
-  if (lastBallFirstSwitchHitTime==0 && BallFirstSwitchHitTime!=0 && GameMode==GAME_MODE_SKILL_SHOT) {
+  if (lastBallFirstSwitchHitTime==0 && BallFirstSwitchHitTime!=0 && GameMode==GAME_MODE_SKILL_SHOT && !BonusTimeActive) {
     BallSaveEndTime = BallFirstSwitchHitTime + ((unsigned long)BallSaveNumSeconds)*1000;
   }
   if (BallSaveEndTime && CurrentTime>(BallSaveEndTime+BALL_SAVE_GRACE_PERIOD)) {
