@@ -1119,6 +1119,7 @@ void ShowDropTargetLamps() {
     }
     RPU_SetLampState(LAMP_123_FOR_SPECIAL, 1, 0, 150);
   } else if (DropTargetMode[CurrentPlayer]==DROP_TARGETS_IN_ORDER) {
+    DropTargetBank *banks[3] = {&DropTargets1, &DropTargets2, &DropTargets3};
     for (byte count=0; count<3; count++) {
       // Subtract DropTargetDirection * count to walk backward from the current
       // DropTargetStage to banks already cleared in this sequence (forward progression
@@ -1127,10 +1128,14 @@ void ShowDropTargetLamps() {
       boolean bankCompleted = !DropTargetRoaming[CurrentPlayer] &&
                               stepsBack > 0 &&
                               stepsBack <= DropTargetBanksCleared[CurrentPlayer];
+      boolean isCurrentStage = (count == DropTargetStage[CurrentPlayer]);
+      boolean hasPartialHits = (banks[count]->GetStatus(false) != 0) && !banks[count]->CheckIfBankCleared();
+      int completeFlash = (isCurrentStage && hasPartialHits) ? 150 : 0;
+
       RPU_SetLampState(LAMP_TOP_DROP_SPECIAL+count, 0);
       RPU_SetLampState(LAMP_TOP_EXTRA_BALL+count, (ExtraBallLit[CurrentPlayer] && ExtraBallBank[CurrentPlayer]==count), 0, 150);
-      RPU_SetLampState(LAMP_TOP_DROP_BANK+count, count==DropTargetStage[CurrentPlayer], 0, 250);
-      RPU_SetLampState(LAMP_TOP_DROP_BANK_COMPLETE+count, (DropTargetStage[CurrentPlayer]==count) || bankCompleted, 0, (DropTargetStage[CurrentPlayer]==count)?150:0);
+      RPU_SetLampState(LAMP_TOP_DROP_BANK+count, isCurrentStage, 0, 250);
+      RPU_SetLampState(LAMP_TOP_DROP_BANK_COMPLETE+count, isCurrentStage || bankCompleted, 0, completeFlash);
     }
     RPU_SetLampState(LAMP_123_FOR_SPECIAL, 0);
   } else if (DropTargetMode[CurrentPlayer]==DROP_TARGETS_FRENZY) {
@@ -1144,6 +1149,7 @@ void ShowDropTargetLamps() {
     }
     RPU_SetLampState(LAMP_123_FOR_SPECIAL, 0);
   } else if (DropTargetMode[CurrentPlayer]>=DROP_TARGETS_JACKPOT) {
+    DropTargetBank *banks[3] = {&DropTargets1, &DropTargets2, &DropTargets3};
     byte lampPhase = (CurrentTime/150)%2;
 
     for (byte count=0; count<3; count++) {
@@ -1154,11 +1160,15 @@ void ShowDropTargetLamps() {
       boolean bankCompleted = !DropTargetRoaming[CurrentPlayer] &&
                               stepsBack > 0 &&
                               stepsBack <= DropTargetBanksCleared[CurrentPlayer];
+      boolean isCurrentStage = (count == DropTargetStage[CurrentPlayer]);
+      boolean hasPartialHits = (banks[count]->GetStatus(false) != 0) && !banks[count]->CheckIfBankCleared();
+      int completeFlash = (isCurrentStage && hasPartialHits) ? 150 : 0;
+
       RPU_SetLampState(LAMP_TOP_DROP_SPECIAL+count, 0);
       RPU_SetLampState(LAMP_TOP_EXTRA_BALL+count, (ExtraBallLit[CurrentPlayer] && ExtraBallBank[CurrentPlayer]==count), 0, 150);
-      if (DropTargetResetTime[count]==0) RPU_SetLampState(LAMP_TOP_DROP_BANK+count, (DropTargetStage[CurrentPlayer]==count) && lampPhase==1);
+      if (DropTargetResetTime[count]==0) RPU_SetLampState(LAMP_TOP_DROP_BANK+count, isCurrentStage && lampPhase==1);
       else RPU_SetLampState(LAMP_TOP_DROP_BANK+count, DropTargetHurryLamp[count]);
-      RPU_SetLampState(LAMP_TOP_DROP_BANK_COMPLETE+count, (DropTargetStage[CurrentPlayer]==count) || bankCompleted, 0, (DropTargetStage[CurrentPlayer]==count)?150:0);
+      RPU_SetLampState(LAMP_TOP_DROP_BANK_COMPLETE+count, isCurrentStage || bankCompleted, 0, completeFlash);
     }
 
     int stageFlash = 500;
