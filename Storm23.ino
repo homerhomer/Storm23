@@ -3068,6 +3068,15 @@ boolean BallDrainPitchDropActive = false;      // True while ramping music pitch
 unsigned long BallDrainPitchDropStart = 0;     // Timestamp (ms) when the pitch drop began
 unsigned long BallDrainPitchLastStep = 0;      // Timestamp (ms) of the most recent offset update
 
+#define VALKYRIE_WARP_MS           2000
+#define VALKYRIE_WARP_STEP_MS      45
+#define VALKYRIE_WARP_MIN_OFFSET   (-12000)
+#define VALKYRIE_WARP_EXIT_PEAK    4500
+boolean ValkyrieWarpActive = false;
+boolean ValkyrieWarpExitMode = false;
+unsigned long ValkyrieWarpStart = 0;
+unsigned long ValkyrieWarpLastStep = 0;
+
 
 
 
@@ -3088,6 +3097,8 @@ int InitNewBall(bool curStateChanged) {
     BallFirstSwitchHitTime = 0;
 
     BallDrainPitchDropActive = false; // Ensure pitch drop is cleared at the start of every ball
+    ValkyrieWarpActive = false;
+    ValkyrieWarpExitMode = false;
     Audio.SetSampleRateOffset(0);
 
     RPU_SetDisableFlippers(false);
@@ -3660,6 +3671,11 @@ int ManageGameMode() {
   if ((CurrentTime - LastSwitchHitTime) > 3000) TimersPaused = true;
   else TimersPaused = false;
 
+  // Note: StormMultiballMegaJackpotReady is not cleared when Saucer1ScheduledEject
+  // or Saucer2ScheduledEject fires; it stays set until ResetMultiballFlags() or a
+  // loop collection. All readers (SW_LOOP, ShowLoopAndSpinnerLamps(), and
+  // GetActiveMultiballDirectionCallout()) also require both eject timers to be
+  // non-zero, so the Mega Jackpot window closes as soon as either saucer kicks.
   if (Saucer1ScheduledEject && (CurrentTime>Saucer1ScheduledEject || NumberOfBallsInPlay==0)) {
     Saucer1ScheduledEject = 0;
     EjectUnlockedBall(0);
@@ -3713,11 +3729,46 @@ int ManageGameMode() {
     } else if (!BonusTimeExpired) {
       BonusTimeExpired = true;
       BonusTimeValkyrieActive = false;
+      ValkyrieWarpActive = false;
+      ValkyrieWarpExitMode = false;
+      Audio.SetSampleRateOffset(0);
       BallSaveEndTime = 0;
       QueueNotification(SOUND_EFFECT_VP_BONUS_TIME_OVER, 8);
       // Intentionally kill flippers when Bonus Time expires so the ball drains
       // straight into bonus countdown.
       RPU_SetDisableFlippers(true);
+    }
+  }
+
+  if (ValkyrieWarpActive && !BallDrainPitchDropActive) {
+    unsigned long elapsed = CurrentTime - ValkyrieWarpStart;
+    if (elapsed >= VALKYRIE_WARP_MS) {
+      ValkyrieWarpActive = false;
+      ValkyrieWarpExitMode = false;
+      Audio.SetSampleRateOffset(0);
+    } else if ((CurrentTime - ValkyrieWarpLastStep) >= VALKYRIE_WARP_STEP_MS) {
+      ValkyrieWarpLastStep = CurrentTime;
+      long offset;
+      if (ValkyrieWarpExitMode) {
+        // Hit 3: rise out of the portal (-12000 -> +4500) then settle to 0
+        unsigned long riseMs = (VALKYRIE_WARP_MS * 7UL) / 10UL;
+        if (elapsed <= riseMs) {
+          offset = VALKYRIE_WARP_MIN_OFFSET +
+                   (((long)elapsed * (VALKYRIE_WARP_EXIT_PEAK - VALKYRIE_WARP_MIN_OFFSET)) / (long)riseMs);
+        } else {
+          unsigned long settleMs = VALKYRIE_WARP_MS - riseMs;
+          offset = ((long)(VALKYRIE_WARP_MS - elapsed) * VALKYRIE_WARP_EXIT_PEAK) / (long)settleMs;
+        }
+      } else {
+        // Hits 1 & 2: dip down to -12000 and bounce back to 0
+        unsigned long half = VALKYRIE_WARP_MS / 2;
+        if (elapsed <= half) {
+          offset = ((long)elapsed * VALKYRIE_WARP_MIN_OFFSET) / (long)half;
+        } else {
+          offset = ((long)(VALKYRIE_WARP_MS - elapsed) * VALKYRIE_WARP_MIN_OFFSET) / (long)half;
+        }
+      }
+      Audio.SetSampleRateOffset((int)offset);
     }
   }
 
@@ -3988,6 +4039,9 @@ int ManageGameMode() {
           WizardServeCalloutPlayed = false;
           LastWizardSaveServe = 0;
         }
+        // Fast raw switch pre-check before calling AddABall(), which then enforces
+        // the 250 ms debounced CountBallsInTrough() check before serving. Retries
+        // each loop until the trough switch reading settles.
         if (!WizardBallServed &&
             (RPU_ReadSingleSwitchState(SW_TROUGH_1) +
              RPU_ReadSingleSwitchState(SW_TROUGH_2) +
@@ -4206,6 +4260,9 @@ int ManageGameMode() {
                   BallDrainPitchLastStep = 0; // Forces the first step on the very next loop
                 } else {
                   // Skip the pitch shift when muted or tilted and go straight to bonus
+                  ValkyrieWarpActive = false;
+                  ValkyrieWarpExitMode = false;
+                  Audio.SetSampleRateOffset(0);
                   Audio.StopAllAudio();
                   returnState = MACHINE_STATE_COUNTDOWN_BONUS;
                 }
@@ -4719,6 +4776,8 @@ int HandleSystemSwitches(int curState, byte switchHit) {
         NumTiltWarnings += 1;
         if (NumTiltWarnings > MaxTiltWarnings) {
           BallDrainPitchDropActive = false;
+          ValkyrieWarpActive = false;
+          ValkyrieWarpExitMode = false;
           Audio.SetSampleRateOffset(0);
           Audio.StopAllAudio();
           ActiveBaseSong = 0;
@@ -4985,15 +5044,12 @@ boolean HandleDropTarget(byte bankNum, byte switchHit) {
 
     } else {
       CurrentScores[CurrentPlayer] += PlayfieldMultiplier * 250;
-      PlaySoundEffect(SOUND_EFFECT_DROP_TARGET_HIT);
-      byte stepsAhead = (3 + DropTargetDirection[CurrentPlayer] * ((int)bankNum - (int)DropTargetStage[CurrentPlayer])) % 3;
-      // Reset all three banks and return to roaming on any ahead-of-order bank hit.
-      if (!DropTargetRoaming[CurrentPlayer] && stepsAhead > 0) {
-        ResetAllDropTargetBanks(1250, true);
-        DropTargetStage[CurrentPlayer] = 0;
-        DropTargetBanksCleared[CurrentPlayer] = 0;
-        DropTargetRoaming[CurrentPlayer] = true;
-        DropTargetRoamLastSwitch = CurrentTime;
+      if (curBank->CheckIfBankCleared()) {
+        curBank->ResetDropTargets(CurrentTime + 500, true);
+        DropTargetResetTime[bankNum] = 0;
+        PlaySoundEffect(SOUND_EFFECT_DROP_TARGET_RESET);
+      } else {
+        PlaySoundEffect(SOUND_EFFECT_DROP_TARGET_HIT);
       }
     }
   }
@@ -5285,8 +5341,17 @@ void HandleStandupTarget(byte switchHit) {
       BonusTimeValkyrieHits += 1;
       PlaySoundEffect(SOUND_EFFECT_DROP_TARGET_VALUE_HIT);
       FrenzyDropLastHit = CurrentTime;
+      ValkyrieWarpActive = true;
+      ValkyrieWarpExitMode = (BonusTimeValkyrieHits >= 3);
+      ValkyrieWarpStart = CurrentTime;
+      ValkyrieWarpLastStep = 0;
       if (BonusTimeValkyrieHits >= 3) {
         BonusTimeValkyrieActive = false;
+        // Clear BonusTimeActive BEFORE calling StartScoreAnimation() below:
+        // both StartScoreAnimation() and the end-of-loop score freeze in
+        // RunGamePlayMode() guard on BonusTimeActive, so clearing it first
+        // lets the 25,000 * PlayfieldMultiplier reward queue and pay out on
+        // top of BonusTimeSavedScore instead of being ignored or clamped.
         BonusTimeActive = false;
         BonusTimeExpired = false;
         BonusTimeEndTime = 0;
