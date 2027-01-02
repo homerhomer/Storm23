@@ -19,15 +19,8 @@
 
 //  "Music by Karl Casey @ White Bat Audio"
 
-// Bugs & stuff
-//    better callouts/animations for multiball
+// Remaining feature ideas
 //    extra ball? special?
-//    earlier targets should be worth something in jackpot+
-//    lame kick from saucer in spinner multi immediately went to sad music
-//    multi stil qualified after someone kicked it?
-//    multi balls should be unqualified when storm (or others?) are kicked
-//    outlanes - no sound?
-//    ball missing with 4 player reverts to 1 player game?
 //
 
 #define STORM_MAJOR_VERSION  2023
@@ -492,6 +485,7 @@ boolean PreserveCalloutAcrossNewBall = false;
 boolean WizardModeRunning;
 boolean WizardBallServed = false;
 boolean WizardServeCalloutPlayed = false;
+unsigned long LastWizardSaveServe = 0;
 
 boolean IsAnyMultiballRunning() {
   return LoopMultiballRunning || SpinnerMultiballRunning ||
@@ -504,9 +498,12 @@ boolean WaitingForFifthFeatureToEnd();
 void ResetFeatureReminderTimer();
 void QueueFeatureReadyCallout(unsigned int soundId, byte priority = 5);
 void QueueLockFeatureAvailableCallout(byte lockIndex);
-#define FEATURE_READY_REMINDER_MS 15000
+#define FEATURE_READY_REMINDER_MS 45000
+#define MULTIBALL_REMINDER_MS 25000
+#define MAX_FEATURE_REMINDERS_PER_BALL 2
 unsigned long LastFeatureReminderTime = 0;
 byte NextFeatureReminderIndex = 0;
+byte FeatureReminderCounts[8] = {0, 0, 0, 0, 0, 0, 0, 0};
 
 extern boolean UpperLockSwitchState[2];
 extern unsigned long Saucer1ScheduledEject;
@@ -2611,6 +2608,7 @@ boolean IsJackpotCallout(unsigned int soundEffectNum) {
 void QueueNotification(unsigned int soundEffectNum, byte priority) {
   if (CalloutsVolume==0) return;
   if (SoundSelector<3 || SoundSelector==4 || SoundSelector==7 || SoundSelector==9) return;
+  LastFeatureReminderTime = CurrentTime;
 
   if (IsJackpotCallout(soundEffectNum)) {
     unsigned long earliest = CurrentTime + JACKPOT_CALLOUT_DELAY_MS;
@@ -3155,6 +3153,9 @@ int InitNewBall(bool curStateChanged) {
     BallSearchCyclesCompleted = 0;
     LastFeatureReminderTime = CurrentTime;
     NextFeatureReminderIndex = 0;
+    for (byte count = 0; count < 8; count++) {
+      FeatureReminderCounts[count] = 0;
+    }
 
     LastLeftInlane = 0;
     LastRightInlane = 0;
@@ -3398,6 +3399,7 @@ unsigned int GetNextAvailableFeatureCallout() {
 
   for (byte offset = 0; offset < numSlots; offset++) {
     byte slot = (NextFeatureReminderIndex + offset) % numSlots;
+    if (FeatureReminderCounts[slot] >= MAX_FEATURE_REMINDERS_PER_BALL) continue;
     unsigned int soundId = 0;
 
     if (slot == 0 &&
@@ -3444,6 +3446,7 @@ unsigned int GetNextAvailableFeatureCallout() {
     }
 
     if (soundId != 0) {
+      FeatureReminderCounts[slot] += 1;
       NextFeatureReminderIndex = (slot + 1) % numSlots;
       return soundId;
     }
@@ -3484,11 +3487,13 @@ void UpdateFeatureReadyReminders() {
   if (BallFirstSwitchHitTime == 0 || BallTimeInTrough != 0) return;
   if (NumTiltWarnings > MaxTiltWarnings) return;
   if (CalloutQueueCount > 0 || CurrentTime < NextCalloutAllowedTime) return;
-  if ((CurrentTime - LastFeatureReminderTime) < FEATURE_READY_REMINDER_MS) return;
 
-  unsigned int soundId = IsAnyMultiballRunning()
-                             ? GetActiveMultiballDirectionCallout()
-                             : GetNextAvailableFeatureCallout();
+  boolean multiballRunning = IsAnyMultiballRunning();
+  unsigned long intervalMs = multiballRunning ? MULTIBALL_REMINDER_MS : FEATURE_READY_REMINDER_MS;
+  if ((CurrentTime - LastFeatureReminderTime) < intervalMs) return;
+
+  unsigned int soundId = multiballRunning ? GetActiveMultiballDirectionCallout()
+                                          : GetNextAvailableFeatureCallout();
   if (soundId != 0) {
     QueueNotification(soundId, 4);
     LastFeatureReminderTime = CurrentTime;
@@ -3636,9 +3641,9 @@ int ManageGameMode() {
       ResetMultiballFlags();
       PlayfieldMultiplierExpiration = 0;
       PlayfieldMultiplier = 1;
+      RPU_TurnOffAllLamps();
 
       if (wasWizardMode) {
-        RPU_TurnOffAllLamps();
         SetGameMode(GAME_MODE_UNSTRUCTURED_PLAY);
         ActiveBaseSong = 0;
         BaseSongPaused = false;
@@ -3814,6 +3819,14 @@ int ManageGameMode() {
         } else if (LastSaucer2Hit) {
           specialAnimationRunning = true;
           ShowLampAnimationSingleStep(4, ((CurrentTime-LastSaucer2Hit)/25)%LAMP_ANIMATION_STEPS);
+        } else if (LoopMultiballRunning || SpinnerMultiballRunning || StormMultiballRunning) {
+          static byte lastMultiballAnimStep = 255;
+          byte animStep = (CurrentTime / 45) % LAMP_ANIMATION_STEPS;
+          if (animStep != lastMultiballAnimStep) {
+            lastMultiballAnimStep = animStep;
+            byte animIndex = StormMultiballRunning ? 2 : (SpinnerMultiballRunning ? 0 : 3);
+            ShowLampAnimationSingleStep(animIndex, animStep);
+          }
         }
       }
 
@@ -3973,6 +3986,7 @@ int ManageGameMode() {
           NumberOfBallsInPlay = 0;
           WizardBallServed = false;
           WizardServeCalloutPlayed = false;
+          LastWizardSaveServe = 0;
         }
         if (!WizardBallServed &&
             (RPU_ReadSingleSwitchState(SW_TROUGH_1) +
@@ -4127,7 +4141,12 @@ int ManageGameMode() {
         } else {
           // if we haven't used the ball save, and we're under the time limit, then save the ball
           if (BallSaveEndTime && CurrentTime<(BallSaveEndTime+BALL_SAVE_GRACE_PERIOD)) {
-            RPU_PushToTimedSolenoidStack(SOL_BALL_SERVE, BALL_SERVE_SOLENOID_TIME, CurrentTime + 100);
+            unsigned long serveAt = CurrentTime + 100;
+            if (WizardModeRunning && LastWizardSaveServe != 0 && (long)(serveAt - LastWizardSaveServe) < 2500) {
+              serveAt = LastWizardSaveServe + 2500;
+            }
+            if (WizardModeRunning) LastWizardSaveServe = serveAt;
+            RPU_PushToTimedSolenoidStack(SOL_BALL_SERVE, BALL_SERVE_SOLENOID_TIME, serveAt);
             ClearCalloutQueue();
             QueueNotification(SOUND_EFFECT_VP_SHOOT_AGAIN, 10);
             RPU_SetLampState(LAMP_SHOOT_AGAIN, 0);
@@ -4141,7 +4160,7 @@ int ManageGameMode() {
             if (!WizardModeRunning) {
               BallSaveEndTime = 0;
             } else if (CountBallsInTrough() >= 2) {
-              unsigned long minEndForQueuedBall = CurrentTime + 1250;
+              unsigned long minEndForQueuedBall = serveAt + 1250;
               if (BallSaveEndTime < minEndForQueuedBall) {
                 BallSaveEndTime = minEndForQueuedBall;
               }
@@ -4485,6 +4504,13 @@ void HandleSaucerDownSwitch(byte switchIndex) {
     if (NumberOfBallsInPlay<2 && !WaitingForFifthFeatureToEnd() &&
         (PlayerLockStatus[CurrentPlayer] & (LOCK_1_AVAILABLE<<switchIndex))) {
       // Our lock is available, so we should lock
+      if (GameMode == GAME_MODE_SKILL_SHOT && !BonusTimeActive) {
+        byte trackNum = CurrentBallInPlay - 1;
+        if (BallsPerGame != 3) {
+          trackNum = (CurrentBallInPlay > 1) ? ((CurrentBallInPlay == 5) ? 2 : 1) : 0;
+        }
+        PlayBackgroundSong(SOUND_EFFECT_BACKGROUND_SONG_1 + trackNum);
+      }
       LockBall(switchIndex, true);
       BallFirstSwitchHitTime = 0;
       QueueNotification(SOUND_EFFECT_VP_BALL_LOCKED, 10);
@@ -4958,10 +4984,8 @@ boolean HandleDropTarget(byte bankNum, byte switchHit) {
       }
 
     } else {
-      // In Jackpot+ modes, cleared banks stay down until all 3 stages finish, so this branch
-      // handles hits on banks ahead of DropTargetStage (stepsAhead > 0). Awarding points here
-      // would be a rule change for out-of-order hits rather than a bug fix.
-      PlaySoundEffect(SOUND_EFFECT_DROP_TARGET_NO_POINTS);
+      CurrentScores[CurrentPlayer] += PlayfieldMultiplier * 250;
+      PlaySoundEffect(SOUND_EFFECT_DROP_TARGET_HIT);
       byte stepsAhead = (3 + DropTargetDirection[CurrentPlayer] * ((int)bankNum - (int)DropTargetStage[CurrentPlayer])) % 3;
       // Reset all three banks and return to roaming on any ahead-of-order bank hit.
       if (!DropTargetRoaming[CurrentPlayer] && stepsAhead > 0) {
@@ -4996,6 +5020,7 @@ void HandleSpinnerMultiball() {
       SpinnerMultiballDoubleJackpotReady = false;
       if (SpinnerMaxGoal[CurrentPlayer] < 226) SpinnerMaxGoal[CurrentPlayer] += 25;
       QueueNotification(SOUND_EFFECT_VP_SPINNER_MULTIBALL_START, 10);
+      QueueFeatureReadyCallout(SOUND_EFFECT_VP_SHOOT_SAUCERS, 9);
 
       // Intentionally called once per multiplier step (+1X and +15s per call, capped at 4X).
       IncreasePlayfieldMultiplier(15000);
@@ -5033,6 +5058,7 @@ void HandleLoopMultiball() {
       if (LoopMulitballGoal[CurrentPlayer]>9) LoopMulitballGoal[CurrentPlayer] = 9;
 
       QueueNotification(SOUND_EFFECT_VP_LOOP_MULTIBALL_START, 10);
+      QueueFeatureReadyCallout(SOUND_EFFECT_VP_SHOOT_UPPER_TARGETS, 9);
 
       // Intentionally called once per multiplier step (+1X and +15s per call, capped at 4X).
       IncreasePlayfieldMultiplier(15000);
@@ -5271,6 +5297,9 @@ void HandleStandupTarget(byte switchHit) {
         ShowBonusInDisplay();
         BallSaveEndTime = 0;
         PlaySoundEffect(SOUND_EFFECT_JACKPOT);
+        if (CurrentTime + JACKPOT_CALLOUT_DELAY_MS > NextCalloutAllowedTime) {
+          NextCalloutAllowedTime = CurrentTime + JACKPOT_CALLOUT_DELAY_MS;
+        }
         QueueNotification(SOUND_EFFECT_VP_RETURN_TO_VALHALLA, 10);
         StartScoreAnimation(PlayfieldMultiplier * 25000);
         RestoreBackgroundSong();
